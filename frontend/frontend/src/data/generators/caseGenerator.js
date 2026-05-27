@@ -9,6 +9,8 @@ import {
 } from '../templates/evidenceTemplates'
 import { getLocationById } from './cityGenerator'
 
+// ==================== 原有generateCase接口（保持兼容） ====================
+
 export const generateCase = (city, difficulty = null) => {
   const caseType = difficulty ? 
     Object.keys(caseTypes).find(k => caseTypes[k].difficulty === difficulty) || randomChoice(Object.keys(caseTypes)) :
@@ -148,124 +150,377 @@ const generateLayeredEvidences = (city, caseInfo, location, victim, suspect) => 
       hint: template.hint
         .replace('{suspect}', suspect.name)
         .replace('{time}', `${randomInt(18, 23)}:${String(randomInt(0, 59)).padStart(2, '0')}`),
-      clues: [],
+      clues: template.clues || [],
       locationId: location.id,
       relatedPersonId: suspect.id,
-      isKey: true,
+      isKey: template.isKey || false,
       discovered: false,
       analyzed: false,
       requiredClues: template.requiredClues,
       revealsPerson: true,
-      unlockMessage: `通过"${template.requiredClues.join('和')}"发现了关键证据！`
+      unlockMessage: '发现了关键证据！'
     })
   }
   
   return evidences
 }
 
-const generateHint = (template, suspect, victim) => {
-  return template
-    .replace('{person}', randomChoice([suspect.name, victim.name]))
-    .replace('{bloodType}', randomChoice(['A', 'B', 'AB', 'O']))
-    .replace('{height}', randomInt(165, 185))
-    .replace('{size}', randomInt(38, 44))
-    .replace('{time}', `${randomInt(18, 23)}:${String(randomInt(0, 59)).padStart(2, '0')}`)
-    .replace('{appearance}', randomChoice(['穿黑色外套', '戴帽子', '戴口罩', '身材高大']))
-    .replace('{amount}', randomInt(5000, 50000))
-    .replace('{item}', randomChoice(['钱包', '手机', '钥匙', '手套']))
-    .replace('{clue}', randomChoice(['指纹', 'DNA', '痕迹']))
+const generateHint = (hint, suspect, victim) => {
+  const bloodTypes = ['A', 'B', 'AB', 'O']
+  const amounts = ['5万', '10万', '20万', '50万', '100万']
+  
+  return hint
+    .replace('{person}', suspect.name)
+    .replace('{victim}', victim.name)
+    .replace('{blood_type}', randomChoice(bloodTypes))
+    .replace('{amount}', randomChoice(amounts))
+    .replace('{time}', `${randomInt(8, 22)}:${String(randomInt(0, 59)).padStart(2, '0')}`)
 }
 
-export const searchByClue = (caseObj, keyword) => {
-  const normalizedKeyword = keyword.trim()
-  const category = getClueCategory(normalizedKeyword)
+// ==================== 五步骤案件生成流程（前端版本） ====================
+
+export const generateCaseWithWorkflow = async (city) => {
+  console.log('🚀 开始五步骤案件生成流程')
   
-  const newlyDiscovered = []
+  // Step 1: 生成核心人物和作案方式
+  console.log('📋 Step 1: 生成核心人物和作案方式...')
+  const caseCore = await generateCaseCore(city)
   
-  for (const evidence of caseObj.evidences) {
-    if (evidence.discovered) continue
+  // Step 2: 生成案发现场
+  console.log('📍 Step 2: 生成案发现场...')
+  const crimeScene = await generateCrimeScene(caseCore)
+  
+  // Step 3: 生成证据链
+  console.log('🔍 Step 3: 生成证据链...')
+  const evidenceChain = await generateEvidenceChain(caseCore, crimeScene)
+  
+  // Step 4: 生成人物信息
+  console.log('👥 Step 4: 生成人物信息...')
+  const personInfo = await generatePersonInfo(caseCore)
+  
+  // Step 5: 校验并组装
+  console.log('✅ Step 5: 校验并组装...')
+  const caseData = await validateAndAssemble(caseCore, crimeScene, evidenceChain, personInfo)
+  
+  console.log('🎉 案件生成完成！')
+  return caseData
+}
+
+// Step 1: 生成核心人物和作案方式
+const generateCaseCore = async (city) => {
+  // 尝试调用后端API
+  try {
+    const response = await fetch(`/api/cities/${city.id}/cases/workflow/step1/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    })
     
-    if (evidence.level === evidenceLevels.shallow && evidence.requiredClue) {
-      const matches = evidence.requiredClue === normalizedKeyword ||
-        (category && getClueCategory(evidence.requiredClue) === category)
-      
-      if (matches) {
-        evidence.discovered = true
-        newlyDiscovered.push(evidence)
-      }
+    if (response.ok) {
+      return await response.json()
     }
-    
-    if (evidence.level === evidenceLevels.deep && evidence.requiredClues) {
-      if (!caseObj.discoveredClues.includes(normalizedKeyword)) {
-        caseObj.discoveredClues.push(normalizedKeyword)
-      }
-      
-      const allCluesFound = evidence.requiredClues.every(clue => {
-        const clueCategory = getClueCategory(clue)
-        return caseObj.discoveredClues.some(dc => 
-          dc === clue || getClueCategory(dc) === clueCategory
-        )
-      })
-      
-      if (allCluesFound) {
-        evidence.discovered = true
-        newlyDiscovered.push(evidence)
-      }
-    }
+  } catch (error) {
+    console.warn('后端Step1调用失败，使用前端备用方案')
   }
   
-  for (const evidence of newlyDiscovered) {
-    if (evidence.revealsPerson && evidence.relatedPersonId) {
-      if (!caseObj.revealedPersons.includes(evidence.relatedPersonId)) {
-        caseObj.revealedPersons.push(evidence.relatedPersonId)
-      }
-    }
+  // 前端备用方案
+  const caseTypesList = Object.keys(caseTypes)
+  const caseType = randomChoice(caseTypesList)
+  
+  const victim = randomChoice(city.residents)
+  
+  const otherResidents = city.residents.filter(r => r.id !== victim.id)
+  const murderer = randomChoice(otherResidents)
+  
+  const remainingResidents = otherResidents.filter(r => r.id !== murderer.id)
+  const suspectCount = Math.min(2, remainingResidents.length)
+  const suspects = []
+  
+  for (let i = 0; i < suspectCount; i++) {
+    const suspect = randomChoice(remainingResidents)
+    remainingResidents.splice(remainingResidents.indexOf(suspect), 1)
+    suspects.push({
+      name: suspect.name,
+      occupation: suspect.occupation,
+      relation_to_victim: randomChoice(['朋友', '同事', '邻居', '亲戚']),
+      reason_for_suspicion: randomChoice([
+        '案发时间出现在现场附近',
+        '与受害者有经济纠纷',
+        '案发前与受害者有争吵'
+      ])
+    })
   }
   
-  return newlyDiscovered
-}
-
-export const getSurfaceEvidences = (caseObj) => {
-  return caseObj.evidences.filter(e => 
-    e.level === evidenceLevels.surface && e.discovered
-  )
-}
-
-export const getDiscoveredEvidences = (caseObj) => {
-  return caseObj.evidences.filter(e => e.discovered)
-}
-
-export const getUndiscoveredEvidences = (caseObj) => {
-  return caseObj.evidences.filter(e => !e.discovered)
-}
-
-export const analyzeEvidence = (evidence) => {
+  const validLocationTypes = ['residence', 'office', 'park', 'mall']
+  const location = randomChoice(city.locations.filter(l => validLocationTypes.includes(l.type)))
+  
   return {
-    ...evidence,
-    analyzed: true
+    case_type: caseType,
+    victim: {
+      id: victim.id,
+      name: victim.name,
+      occupation: victim.occupation,
+      age: victim.age,
+      description: `${victim.name}是一名${victim.occupation}`
+    },
+    murderer: {
+      id: murderer.id,
+      name: murderer.name,
+      occupation: murderer.occupation,
+      age: murderer.age,
+      relation_to_victim: randomChoice(['朋友', '同事', '亲戚', '邻居']),
+      motive: randomChoice(motives[caseType]),
+      method: randomChoice(['刺杀', '毒杀', '勒杀', '钝器击打'])
+    },
+    suspects,
+    location: {
+      id: location.id,
+      name: location.name,
+      type: location.type,
+      description: location.description
+    },
+    story_summary: `${victim.name}被发现死于${location.name}`
   }
 }
 
-export const validateAccusation = (caseObj, suspectId) => {
-  return caseObj.suspectId === suspectId
+// Step 2: 生成案发现场
+const generateCrimeScene = async (caseCore) => {
+  try {
+    const response = await fetch('/api/cities/test/cases/workflow/step2/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(caseCore)
+    })
+    
+    if (response.ok) {
+      return await response.json()
+    }
+  } catch (error) {
+    console.warn('后端Step2调用失败，使用前端备用方案')
+  }
+  
+  const objectTemplates = {
+    residence: ['桌子', '椅子', '窗户', '门', '沙发', '茶几', '书架'],
+    office: ['办公桌', '电脑', '文件柜', '椅子', '窗户', '打印机'],
+    park: ['长椅', '垃圾桶', '树木', '路灯', '凉亭'],
+    mall: ['货架', '收银台', '橱窗', '监控']
+  }
+  
+  const locationType = caseCore.location.type
+  const objects = objectTemplates[locationType] || objectTemplates.residence
+  
+  const sceneObjects = []
+  const selectedObjects = shuffleArray(objects).slice(0, 6)
+  
+  selectedObjects.forEach(objName => {
+    sceneObjects.push({
+      name: objName,
+      description: `现场的${objName}`,
+      status: randomChoice(['完好', '破损', '移动过', '有痕迹']),
+      has_evidence: Math.random() > 0.3
+    })
+  })
+  
+  return {
+    environment: {
+      description: `位于${caseCore.location.name}的案发现场`,
+      time_of_day: randomChoice(['晚上9点', '凌晨2点', '下午3点']),
+      weather: randomChoice(['晴朗', '下雨', '阴天']),
+      condition: randomChoice(['凌乱', '有打斗痕迹', '门窗破损'])
+    },
+    objects: sceneObjects
+  }
 }
 
-export const getCaseProgress = (caseObj) => {
-  const discoveredCount = caseObj.evidences.filter(e => e.discovered).length
-  const analyzedCount = caseObj.evidences.filter(e => e.analyzed).length
-  const totalCount = caseObj.evidences.length
+// Step 3: 生成证据链
+const generateEvidenceChain = async (caseCore, crimeScene) => {
+  try {
+    const response = await fetch('/api/cities/test/cases/workflow/step3/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ case_core: caseCore, crime_scene: crimeScene })
+    })
+    
+    if (response.ok) {
+      const result = await response.json()
+      return result.evidence_chain || []
+    }
+  } catch (error) {
+    console.warn('后端Step3调用失败，使用前端备用方案')
+  }
   
-  return Math.round(((discoveredCount * 2 + analyzedCount) / (totalCount * 3)) * 100)
+  const evidenceChain = []
+  
+  // 表面证据
+  const surfaceTemplates = [
+    { name: '指纹', type: 'physical', description: '现场发现的指纹', found_at: '桌子' },
+    { name: '脚印', type: 'physical', description: '地面的脚印', found_at: '地板' },
+    { name: '血迹', type: 'physical', description: '现场的血迹', found_at: '地面' },
+    { name: '手机', type: 'digital', description: '受害者的手机', found_at: '桌子' }
+  ]
+  
+  surfaceTemplates.slice(0, 3).forEach(template => {
+    evidenceChain.push({
+      id: generateId(),
+      name: template.name,
+      type: template.type,
+      description: template.description,
+      hint: `现场发现${template.name}`,
+      clues: [template.name, template.found_at],
+      related_person: null,
+      is_key: false,
+      level: 1,
+      found_at: template.found_at
+    })
+  })
+  
+  // 线索证据
+  const shallowTemplates = [
+    { name: '指纹鉴定报告', type: 'report', description: '指纹比对结果', clues: ['指纹', '鉴定'] },
+    { name: '监控录像', type: 'digital', description: '附近监控', clues: ['监控', '录像'] },
+    { name: '通话记录', type: 'digital', description: '手机通话记录', clues: ['通话', '记录'] }
+  ]
+  
+  shallowTemplates.slice(0, 2).forEach(template => {
+    evidenceChain.push({
+      id: generateId(),
+      name: template.name,
+      type: template.type,
+      description: template.description,
+      hint: `分析发现${template.name}`,
+      clues: template.clues,
+      related_person: caseCore.murderer.name,
+      is_key: false,
+      level: 2
+    })
+  })
+  
+  // 关键证据
+  const deepTemplates = [
+    { name: 'DNA鉴定报告', type: 'report', description: 'DNA检测结果', is_key: true, clues: ['DNA', '鉴定'] },
+    { name: '关键证词', type: 'testimony', description: '目击者证词', is_key: true, clues: ['证词', '目击者'] }
+  ]
+  
+  deepTemplates.forEach(template => {
+    evidenceChain.push({
+      id: generateId(),
+      name: template.name,
+      type: template.type,
+      description: template.description,
+      hint: `关键${template.name}`,
+      clues: template.clues,
+      related_person: caseCore.murderer.name,
+      is_key: template.is_key,
+      level: 3
+    })
+  })
+  
+  // 误导证据
+  if (caseCore.suspects.length > 0) {
+    evidenceChain.push({
+      id: generateId(),
+      name: '可疑物品',
+      type: 'physical',
+      description: '看似指向嫌疑人的物品',
+      hint: '发现可疑物品',
+      clues: ['可疑', '物品'],
+      related_person: caseCore.suspects[0].name,
+      is_key: false,
+      level: 4
+    })
+  }
+  
+  return evidenceChain
 }
 
-export const getRelatedNPCs = (city, caseObj) => {
-  if (!city || !caseObj) return []
+// Step 4: 生成人物信息
+const generatePersonInfo = async (caseCore) => {
+  try {
+    const response = await fetch('/api/cities/test/cases/workflow/step4/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(caseCore)
+    })
+    
+    if (response.ok) {
+      return await response.json()
+    }
+  } catch (error) {
+    console.warn('后端Step4调用失败，使用前端备用方案')
+  }
   
-  return city.residents
-    .filter(r => caseObj.revealedPersons.includes(r.id))
-    .map(r => ({
-      ...r,
-      role: r.id === caseObj.victimId ? 'victim' : 
-            r.id === caseObj.suspectId ? 'suspect' : 'witness'
+  return {
+    victim_info: {
+      background: `${caseCore.victim.name}是一名${caseCore.victim.occupation}，生活看似平静`,
+      last_known_activities: '案发当天正常上下班'
+    },
+    murderer_info: {
+      name: caseCore.murderer.name,
+      testimony: '案发时我在家，没有外出',
+      alibi: '声称在家，但无人作证',
+      personality: '性格内向，不善言辞',
+      secret: '有不可告人的秘密'
+    },
+    suspects_info: caseCore.suspects.map(suspect => ({
+      name: suspect.name,
+      testimony: '我当时不在现场',
+      alibi: randomChoice(['有朋友作证', '有监控证明', '在家休息']),
+      personality: randomChoice(['开朗', '沉默', '急躁']),
+      secret: '有一些个人秘密'
     }))
+  }
+}
+
+// Step 5: 校验并组装
+const validateAndAssemble = async (caseCore, crimeScene, evidenceChain, personInfo) => {
+  // 合并所有数据
+  const caseData = {
+    ...caseCore,
+    crime_scene: crimeScene,
+    evidence_chain: evidenceChain,
+    person_info: personInfo,
+    id: generateId(),
+    created_at: new Date().toISOString(),
+    status: 'pending',
+    difficulty: 'medium'
+  }
+  
+  // 添加兼容字段
+  caseData.type = caseData.case_type
+  caseData.title = generateTitle(caseData.case_type, caseData.victim)
+  caseData.description = caseData.story_summary
+  caseData.evidences = evidenceChain
+  
+  // 校验证据链
+  const keyCount = evidenceChain.filter(e => e.is_key).length
+  const misleadingCount = evidenceChain.filter(e => e.level === 4).length
+  
+  if (keyCount < 2) {
+    evidenceChain.push({
+      id: generateId(),
+      name: '关键物证',
+      type: 'physical',
+      description: '指向凶手的关键物证',
+      hint: '关键物证',
+      clues: ['关键', '物证'],
+      related_person: caseCore.murderer.name,
+      is_key: true,
+      level: 3
+    })
+  }
+  
+  if (misleadingCount < 1 && caseCore.suspects.length > 0) {
+    evidenceChain.push({
+      id: generateId(),
+      name: '误导性物品',
+      type: 'physical',
+      description: '看似指向嫌疑人的物品',
+      hint: '发现可疑物品',
+      clues: ['可疑', '物品'],
+      related_person: caseCore.suspects[0].name,
+      is_key: false,
+      level: 4
+    })
+  }
+  
+  return caseData
 }

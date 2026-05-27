@@ -53,7 +53,7 @@ export const api = {
     },
     
     createWithLLM: async (cityId) => {
-      const response = await fetch(`${BASE_URL}/cities/${cityId}/cases/llm/`, {
+      const response = await fetch(`${BASE_URL}/cities/${cityId}/cases/`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'

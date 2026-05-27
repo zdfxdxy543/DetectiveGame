@@ -11,8 +11,379 @@ client = OpenAI(
     base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
 )
 
+# ==================== Step 1: 生成核心人物和作案方式 ====================
+
+def generate_case_core_with_llm(city_info):
+    """使用大模型生成案件核心要素：受害者、凶手、嫌疑人、作案动机和手法"""
+    locations = []
+    residents = []
+    
+    if isinstance(city_info, dict):
+        districts = city_info.get('districts', [])
+        for district in districts:
+            locations.extend(district.get('locations', []))
+            residents.extend(district.get('residents', []))
+    
+    location_names = [loc.get('name', '') for loc in locations]
+    resident_names = [res.get('name', '') for res in residents[:20]]  # 限制数量
+    
+    prompt = f"""
+你是一名资深侦探小说家，请为一个推理游戏设计案件核心情节。
+
+【可用地点】
+{', '.join(location_names)}
+
+【可用人物】
+{', '.join(resident_names)}
+
+请设计以下案件要素：
+
+1. **案件类型**：谋杀案、盗窃案、诈骗案、失踪案 中选择一个
+2. **受害者**：从可用人物中选择，并描述其背景
+3. **凶手**：从可用人物中选择（不能是受害者），并描述其与受害者的关系
+4. **嫌疑人**：选择2-3名其他相关人物（用于迷惑玩家）
+5. **作案动机**：详细描述凶手的作案动机
+6. **作案手法**：详细描述犯罪过程和手法
+7. **案发地点**：从可用地点中选择
+
+请按以下JSON格式输出：
+{{
+  "case_type": "案件类型",
+  "victim": {{
+    "name": "姓名",
+    "occupation": "职业",
+    "age": 年龄,
+    "description": "背景描述"
+  }},
+  "murderer": {{
+    "name": "姓名",
+    "occupation": "职业",
+    "age": 年龄,
+    "relation_to_victim": "与受害者关系",
+    "motive": "作案动机",
+    "method": "作案手法"
+  }},
+  "suspects": [
+    {{
+      "name": "姓名",
+      "occupation": "职业",
+      "relation_to_victim": "与受害者关系",
+      "reason_for_suspicion": "被怀疑的原因"
+    }}
+  ],
+  "location": {{
+    "name": "地点名称",
+    "type": "地点类型",
+    "description": "地点描述"
+  }},
+  "story_summary": "整个案件的故事概述"
+}}
+
+输出必须是有效的JSON格式，不要包含其他文字。
+"""
+
+    try:
+        response = client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
+            messages=[
+                {"role": "system", "content": "你是专业的案件策划专家，擅长设计复杂的犯罪故事。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.8,
+            response_format={"type": "json_object"}
+        )
+
+        result = response.choices[0].message.content
+        return json.loads(result)
+    except Exception as e:
+        print(f"LLM核心情节生成失败: {e}")
+        return None
+
+# ==================== Step 2: 生成案发现场环境 ====================
+
+def generate_crime_scene_with_llm(case_core):
+    """使用大模型生成案发现场环境和物品"""
+    case_type = case_core.get('case_type', '')
+    location = case_core.get('location', {})
+    method = case_core.get('murderer', {}).get('method', '')
+
+    prompt = f"""
+你是一名犯罪现场勘查专家，请为以下案件设计案发现场。
+
+【案件信息】
+- 案件类型：{case_type}
+- 案发地点：{location.get('name', '')}
+- 地点类型：{location.get('type', '')}
+- 作案手法：{method}
+
+请设计：
+
+1. **现场环境描述**：详细描述案发现场的布局、状态、天气等
+2. **现场物品清单**：列出5-8个关键物品，每个物品需要：
+   - 名称
+   - 描述（包含该物品在案件中的意义）
+   - 状态（如：完好、破损、移动过等）
+   - 是否可能藏有证据
+
+请按以下JSON格式输出：
+{{
+  "environment": {{
+    "description": "现场环境描述",
+    "time_of_day": "案发时间（如：晚上10点）",
+    "weather": "天气情况",
+    "condition": "现场状态（如：凌乱、有打斗痕迹等）"
+  }},
+  "objects": [
+    {{
+      "name": "物品名称",
+      "description": "物品描述和在案件中的意义",
+      "status": "状态描述",
+      "has_evidence": true
+    }}
+  ]
+}}
+
+输出必须是有效的JSON格式，不要包含其他文字。
+"""
+
+    try:
+        response = client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
+            messages=[
+                {"role": "system", "content": "你是专业的犯罪现场设计师，擅长构建真实的案发现场。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.7,
+            response_format={"type": "json_object"}
+        )
+
+        result = response.choices[0].message.content
+        return json.loads(result)
+    except Exception as e:
+        print(f"LLM现场生成失败: {e}")
+        return None
+
+# ==================== Step 3: 生成证据链 ====================
+
+def generate_evidence_chain_with_llm(case_core, crime_scene):
+    """使用大模型生成完整的证据链"""
+    victim = case_core.get('victim', {})
+    murderer = case_core.get('murderer', {})
+    suspects = case_core.get('suspects', [])
+    location = case_core.get('location', {})
+    scene_objects = crime_scene.get('objects', [])
+
+    prompt = f"""
+你是一名资深刑侦专家，请为以下案件设计完整的证据链。
+
+【案件核心信息】
+- 受害者：{victim.get('name', '')}，{victim.get('occupation', '')}
+- 凶手：{murderer.get('name', '')}，{murderer.get('relation_to_victim', '')}
+- 动机：{murderer.get('motive', '')}
+- 手法：{murderer.get('method', '')}
+- 案发地点：{location.get('name', '')}
+
+【现场物品】
+{chr(10).join([f"- {obj.get('name')}: {obj.get('description')}" for obj in scene_objects])}
+
+请设计8-12个证据，形成完整证据链：
+
+1. **表面证据（3-4个）**：可直接在现场发现的证据
+2. **线索证据（2-3个）**：需要通过分析发现的证据
+3. **关键证据（2-3个）**：能直接指向凶手的证据
+4. **误导证据（1-2个）**：指向嫌疑人但非凶手的证据
+
+每个证据需要：
+- name：证据名称
+- type：证据类型（physical/digital/testimony/document/report）
+- description：详细描述
+- hint：玩家搜索时看到的提示（必须包含搜索关键词）
+- clues：搜索关键词列表
+- related_person：相关人物（受害者/凶手/嫌疑人姓名，或null）
+- is_key：是否关键证据
+- level：证据层级（1=表面, 2=线索, 3=关键, 4=误导）
+
+请按以下JSON格式输出：
+{{
+  "evidence_chain": [
+    {{
+      "name": "证据名称",
+      "type": "physical",
+      "description": "详细描述",
+      "hint": "搜索提示，包含关键词",
+      "clues": ["关键词1", "关键词2"],
+      "related_person": "相关人物姓名或null",
+      "is_key": false,
+      "level": 1,
+      "found_at": "发现位置"
+    }}
+  ]
+}}
+
+输出必须是有效的JSON格式，不要包含其他文字。
+"""
+
+    try:
+        response = client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
+            messages=[
+                {"role": "system", "content": "你是专业的证据链设计专家，擅长构建逻辑严密的犯罪证据。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.7,
+            response_format={"type": "json_object"}
+        )
+
+        result = response.choices[0].message.content
+        return json.loads(result)
+    except Exception as e:
+        print(f"LLM证据链生成失败: {e}")
+        return None
+
+# ==================== Step 4: 生成人物信息 ====================
+
+def generate_person_info_with_llm(case_core):
+    """使用大模型生成人物详细信息（证词、不在场证明等）"""
+    victim = case_core.get('victim', {})
+    murderer = case_core.get('murderer', {})
+    suspects = case_core.get('suspects', [])
+    case_type = case_core.get('case_type', '')
+
+    prompt = f"""
+你是一名审讯专家，请为以下案件中的人物设计详细信息。
+
+【案件信息】
+- 案件类型：{case_type}
+- 受害者：{victim.get('name', '')}，{victim.get('occupation', '')}
+
+【人物列表】
+1. 凶手：{murderer.get('name', '')}，与受害者关系：{murderer.get('relation_to_victim', '')}
+2. 嫌疑人：
+{chr(10).join([f"{i+1}. {s.get('name')}，与受害者关系：{s.get('relation_to_victim', '')}" for i, s in enumerate(suspects)])}
+
+请为每个人物设计：
+- testimony：人物的证词（凶手需要撒谎，嫌疑人可能说真话或部分真话）
+- alibi：不在场证明（凶手的不在场证明是伪造的）
+- personality：性格特点
+- secret：人物的秘密（可能与案件相关）
+
+请按以下JSON格式输出：
+{{
+  "victim_info": {{
+    "background": "受害者背景故事",
+    "last_known_activities": "受害者最后已知活动"
+  }},
+  "murderer_info": {{
+    "name": "{murderer.get('name', '')}",
+    "testimony": "凶手的证词（谎言）",
+    "alibi": "伪造的不在场证明",
+    "personality": "性格特点",
+    "secret": "与案件相关的秘密"
+  }},
+  "suspects_info": [
+    {{
+      "name": "嫌疑人姓名",
+      "testimony": "证词",
+      "alibi": "不在场证明",
+      "personality": "性格特点",
+      "secret": "个人秘密"
+    }}
+  ]
+}}
+
+输出必须是有效的JSON格式，不要包含其他文字。
+"""
+
+    try:
+        response = client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
+            messages=[
+                {"role": "system", "content": "你是专业的人物塑造专家，擅长设计有深度的角色。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.7,
+            response_format={"type": "json_object"}
+        )
+
+        result = response.choices[0].message.content
+        return json.loads(result)
+    except Exception as e:
+        print(f"LLM人物信息生成失败: {e}")
+        return None
+
+# ==================== Step 5: 校验证据链 ====================
+
+def validate_case_with_llm(case_data):
+    """使用大模型校验案件数据的完整性和合理性"""
+    victim = case_data.get('victim', {})
+    murderer = case_data.get('murderer', {})
+    suspects = case_data.get('suspects', [])
+    evidences = case_data.get('evidence_chain', [])
+    
+    evidence_summary = "\n".join([
+        f"- {e.get('name')}: {e.get('description')[:30]}... (相关人物: {e.get('related_person')})"
+        for e in evidences
+    ])
+
+    prompt = f"""
+你是一名资深刑侦顾问，请校验以下案件设计的完整性和合理性。
+
+【案件数据】
+- 受害者：{victim.get('name', '')}
+- 凶手：{murderer.get('name', '')}
+- 嫌疑人数量：{len(suspects)}
+- 证据数量：{len(evidences)}
+
+【证据清单】
+{evidence_summary}
+
+请检查以下内容：
+1. 证据链是否完整，能否逻辑连贯地指向凶手
+2. 是否有足够的误导证据指向嫌疑人
+3. 每个证据的描述是否包含可搜索的关键词
+4. 人物关系是否合理
+5. 是否存在逻辑漏洞或不合理之处
+
+请按以下JSON格式输出校验结果：
+{{
+  "is_valid": true,
+  "score": 85,
+  "issues": [
+    "问题1描述",
+    "问题2描述"
+  ],
+  "suggestions": [
+    "改进建议1",
+    "改进建议2"
+  ],
+  "key_evidence_count": 3,
+  "misleading_evidence_count": 2
+}}
+
+输出必须是有效的JSON格式，不要包含其他文字。
+"""
+
+    try:
+        response = client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
+            messages=[
+                {"role": "system", "content": "你是专业的案件审查专家，擅长发现逻辑漏洞。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.3,
+            response_format={"type": "json_object"}
+        )
+
+        result = response.choices[0].message.content
+        return json.loads(result)
+    except Exception as e:
+        print(f"LLM案件校验失败: {e}")
+        return None
+
+# ==================== 原有功能保持兼容 ====================
+
 def generate_evidences_with_llm(case_info):
-    """使用大模型生成证物（基于已有的案件基本信息）"""
+    """原有接口：使用大模型生成证物（保持兼容性）"""
     victim = case_info.get('victim', {})
     suspect = case_info.get('suspect', {})
     location = case_info.get('location', {})
@@ -77,7 +448,7 @@ def generate_evidences_with_llm(case_info):
         return None
 
 def validate_evidence_searchability(case_info, evidences):
-    """严格校验证物是否可以被搜索到，确保描述中提到的所有内容都能被搜索到"""
+    """严格校验证物是否可以被搜索到"""
     victim_name = case_info.get('victim', {}).get('name', '')
     suspect_name = case_info.get('suspect', {}).get('name', '')
     location_name = case_info.get('location', {}).get('name', '') if isinstance(case_info.get('location', {}), dict) else case_info.get('location', '')
@@ -92,7 +463,6 @@ def validate_evidence_searchability(case_info, evidences):
     fixed_count = 0
     warnings = []
 
-    # 定义专业术语和常见物品词库
     common_evidence_words = [
         '指纹', '血迹', 'DNA', '毛发', '纤维', '脚印', '鞋印', '手印',
         '匕首', '刀具', '毒药', '药品', '酒瓶', '杯子', '烟灰', '烟头',
@@ -111,15 +481,13 @@ def validate_evidence_searchability(case_info, evidences):
         name = evidence.get('name', '')
         hint = evidence.get('hint', '')
         description = evidence.get('description', '')
-        clues = list(set(evidence.get('clues', [])))  # 去重
+        clues = list(set(evidence.get('clues', [])))
 
         all_text = f"{name} {hint} {description}"
         all_text_lower = all_text.lower()
 
-        # 提取所有可能的搜索关键词
         extracted_keywords = set()
 
-        # 1. 添加案件关键人物和地点
         if victim_name and (victim_name in all_text or victim_name.lower() in all_text_lower):
             extracted_keywords.add(victim_name)
         if suspect_name and (suspect_name in all_text or suspect_name.lower() in all_text_lower):
@@ -127,51 +495,39 @@ def validate_evidence_searchability(case_info, evidences):
         if location_name and (location_name in all_text or location_name.lower() in all_text_lower):
             extracted_keywords.add(location_name)
 
-        # 2. 从文本中提取中文名词（2个及以上汉字）
         chinese_words = re.findall(r'[\u4e00-\u9fa5]{2,}', all_text)
         for word in chinese_words:
-            # 过滤掉无意义的常用词
             if len(word) >= 2:
                 extracted_keywords.add(word)
 
-        # 3. 检查专业术语和常见物品
         for word in common_evidence_words:
             if word in all_text or word.lower() in all_text_lower:
                 extracted_keywords.add(word)
 
-        # 4. 检查是否有英文关键词
         english_words = re.findall(r'[a-zA-Z]{3,}', all_text)
         for word in english_words:
             extracted_keywords.add(word)
 
-        # 5. 检查是否有数字相关的线索（如编号、日期等）
-        numbers = re.findall(r'\d{4,}', all_text)  # 4位以上数字可能是日期或编号
+        numbers = re.findall(r'\d{4,}', all_text)
         extracted_keywords.update(numbers)
 
-        # 检查每个提取的关键词是否能被搜索到
         clues_lower = [c.lower() for c in clues]
         missing_keywords = []
 
         for keyword in extracted_keywords:
             keyword_lower = keyword.lower()
-            
-            # 检查关键词是否能通过clues搜索到（双向匹配）
             can_find = False
             
-            # 方式1: 关键词在clues中
             if keyword_lower in clues_lower:
                 can_find = True
-            # 方式2: clues中有包含关键词的项
             elif any(keyword_lower in clue for clue in clues_lower):
                 can_find = True
-            # 方式3: 关键词包含某个clue（模糊匹配）
             elif any(clue in keyword_lower for clue in clues_lower):
                 can_find = True
             
             if not can_find:
                 missing_keywords.append(keyword)
 
-        # 补充缺失的关键词到clues中
         for keyword in missing_keywords:
             if keyword not in clues:
                 clues.append(keyword)
@@ -180,7 +536,6 @@ def validate_evidence_searchability(case_info, evidences):
 
         evidence['clues'] = clues
 
-        # 打印校验信息
         print(f"证物: {name}")
         print(f"  - 类型: {evidence.get('type', '')}")
         print(f"  - 描述: {description[:60]}..." if len(description) > 60 else f"  - 描述: {description}")
@@ -197,257 +552,104 @@ def validate_evidence_searchability(case_info, evidences):
         print("修复详情:")
         for w in warnings:
             print(f"  ⚠️ {w}")
-    print(f"{'='*60}\n")
+    
+    return evidences
 
-    return {
-        "fixed_count": fixed_count,
-        "warnings": warnings,
-        "evidences": evidences
-    }
-
-def extract_keywords_from_text(text):
-    """从文本中提取所有可能是关键词的内容"""
-    keywords = set()
-
-    keywords.update(re.findall(r'[\u4e00-\u9fa5]{2,}', text))
-
-    words = re.findall(r'[a-zA-Z0-9]{3,}', text)
-    keywords.update([w for w in words if len(w) >= 3])
-
-    return list(keywords)
-
-def generate_case_with_llm(city_data):
-    """使用大模型生成完整案件"""
-    locations = [loc['name'] for loc in city_data.get('locations', [])]
-
+def analyze_evidence_with_llm(evidence, case_info):
+    """使用大模型分析单个证据"""
     prompt = f"""
-你是一名资深侦探小说作家，请为侦探游戏生成一个精彩的谋杀案件。
+你是一名法医专家，请分析以下证据：
 
-城市地点：{', '.join(locations)}
+【证据】
+- 名称：{evidence.get('name', '')}
+- 描述：{evidence.get('description', '')}
 
-请按照以下JSON格式输出：
+【案件背景】
+- 受害者：{case_info.get('victim', {}).get('name', '')}
+- 嫌疑人：{case_info.get('suspect', {}).get('name', '')}
+- 案发地点：{case_info.get('location', {}).get('name', '')}
+
+请提供：
+1. 证据分析结果
+2. 可能指向的嫌疑人
+3. 需要进一步调查的方向
+
+输出格式：JSON
 {{
-  "title": "案件标题",
-  "description": "案件概述，100字左右",
-  "victim": {{
-    "name": "受害者姓名",
-    "occupation": "职业",
-    "age": 年龄
-  }},
-  "suspect": {{
-    "name": "嫌疑人姓名",
-    "occupation": "职业",
-    "relation": "与受害者关系",
-    "motive": "作案动机",
-    "method": "作案手法"
-  }},
-  "location": "案发地点（从城市地点中选择）",
-  "time": "案发时间",
-  "evidences": [
-    {{
-      "name": "证据名称",
-      "type": "证据类型（现场证据/线索证据/关键证据）",
-      "description": "证据描述",
-      "hint": "提示信息，包含可以搜索的关键词",
-      "clues": ["关键词1", "关键词2"],
-      "required_clue": "解锁此证据需要的线索词（可为空）",
-      "is_key": false
-    }}
-  ]
+  "analysis": "分析结果",
+  "suspects": ["嫌疑人1", "嫌疑人2"],
+  "next_steps": ["下一步调查方向1", "下一步调查方向2"]
 }}
-
-要求：
-1. 案件必须逻辑严谨，证据链完整
-2. 证据的hint中要包含可搜索的关键词
-3. 确保每个提到的人名、地名、物品名都能被搜索到
-4. 至少包含5个证据，要有层次感
 """
-
     try:
         response = client.chat.completions.create(
             model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
             messages=[
-                {"role": "system", "content": "你是专业的案件生成专家，擅长设计复杂的谋杀谜案。"},
+                {"role": "system", "content": "你是专业的法医分析专家。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.5,
+            response_format={"type": "json_object"}
+        )
+        return json.loads(response.choices[0].message.content)
+    except Exception as e:
+        print(f"LLM证据分析失败: {e}")
+        return None
+
+def generate_interrogation(case_info, npc_name):
+    """生成NPC审讯对话"""
+    prompt = f"""
+你是一名侦探，正在审讯{case_info.get('victim', {}).get('name', '')}案件的相关人员。
+
+【案件信息】
+- 受害者：{case_info.get('victim', {}).get('name', '')}
+- 案发地点：{case_info.get('location', {}).get('name', '')}
+
+请生成与{npc_name}的审讯对话。
+
+输出格式：JSON
+{{
+  "dialogue": [
+    {{"speaker": "侦探", "text": "问题"}},
+    {{"speaker": "{npc_name}", "text": "回答"}}
+  ]
+}}
+"""
+    try:
+        response = client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
+            messages=[
+                {"role": "system", "content": "你是专业的审讯专家。"},
                 {"role": "user", "content": prompt}
             ],
             temperature=0.7,
             response_format={"type": "json_object"}
         )
-
-        result = response.choices[0].message.content
-        return json.loads(result)
+        return json.loads(response.choices[0].message.content)
     except Exception as e:
-        print(f"LLM调用失败: {e}")
+        print(f"LLM审讯生成失败: {e}")
         return None
 
-def analyze_evidence_with_llm(case_data, evidence_name):
-    """使用大模型分析证据"""
-    evidences = case_data.get('evidences', [])
-    evidence = next((e for e in evidences if e['name'] == evidence_name), None)
-
-    if not evidence:
-        return "未找到该证据"
-
+def summarize_case(case_info):
+    """总结案件"""
     prompt = f"""
-你是一名资深法医/侦探专家，请分析以下证据：
+请总结以下案件：
 
-案件背景：{case_data.get('description', '')}
-受害者：{case_data.get('victim', {}).get('name', '')}
+【案件信息】
+{json.dumps(case_info, ensure_ascii=False, indent=2)}
 
-证据信息：
-名称：{evidence['name']}
-类型：{evidence.get('type', '')}
-描述：{evidence.get('description', '')}
-提示：{evidence.get('hint', '')}
-
-请分析：
-1. 这个证据说明了什么？
-2. 可能指向谁？
-3. 有什么调查建议？
-
-请用简洁专业的语言回答，不要超过200字。
+请用简洁的语言总结案件要点。
 """
-
     try:
         response = client.chat.completions.create(
             model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
             messages=[
-                {"role": "system", "content": "你是专业的刑侦分析专家。"},
+                {"role": "system", "content": "你是专业的案件总结专家。"},
                 {"role": "user", "content": prompt}
             ],
             temperature=0.3
         )
-
-        return response.choices[0].message.content.strip()
+        return response.choices[0].message.content
     except Exception as e:
-        print(f"LLM分析失败: {e}")
-        return "分析失败"
-
-def generate_interrogation(case_data, npc_name):
-    """使用大模型生成NPC对话"""
-    victim = case_data.get('victim', {}).get('name', '')
-    location = case_data.get('location', {}).get('name', '')
-
-    prompt = f"""
-你是一名证人或嫌疑人，请根据以下信息回答侦探的问题：
-
-案件信息：
-- 案件描述：{case_data.get('description', '')}
-- 受害者：{victim}
-- 案发地点：{location}
-- 你的身份：{npc_name}（可能是嫌疑人或证人）
-
-请用自然语言描述你的背景、你所知道的事情，以及你的不在场证明。保持对话自然，不要太正式。
-"""
-
-    try:
-        response = client.chat.completions.create(
-            model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
-            messages=[
-                {"role": "system", "content": "你是案件相关人员，请真实地回答问题。"},
-                {"role": "user", "content": prompt}
-            ],
-            temperature=0.8
-        )
-
-        return response.choices[0].message.content.strip()
-    except Exception as e:
-        print(f"LLM对话生成失败: {e}")
-        return "无可奉告"
-
-def generate_npcs_with_llm(case_info):
-    """使用大模型生成案件相关人员（NPC）"""
-    victim = case_info.get('victim', {})
-    suspect = case_info.get('suspect', {})
-    location = case_info.get('location', {})
-
-    victim_name = victim.get('name', '')
-    suspect_name = suspect.get('name', '')
-    location_name = location.get('name', '') if isinstance(location, dict) else location
-
-    prompt = f"""
-你是一名资深侦探小说作家，请为以下案件生成相关的人物角色。
-
-【案件信息】
-- 受害者：{victim_name}，职业：{victim.get('occupation', '')}
-- 嫌疑人：{suspect_name}，职业：{suspect.get('occupation', '')}，与受害者关系：{suspect.get('relation', '')}
-- 案发地点：{location_name}
-
-请生成4-6个与案件相关的人物，包括：
-1. 邻居：住在受害者附近的人
-2. 同事：与受害者或嫌疑人一起工作的人
-3. 朋友：受害者的朋友
-4. 家人：受害者的亲属
-5. 目击者：案发时在现场附近的人
-6. 其他相关人员：如保安、店主、快递员等
-
-【人物要求】
-1. 每个人物要有独特的姓名、职业、与受害者的关系
-2. 每个人物要有简短的背景故事（20-30字）
-3. 每个人物要有2-3条可以说的陈述/证词
-4. 人物之间可以有联系，但不要太多
-5. 部分人物可能掌握关键线索
-
-【输出格式要求】
-请按以下JSON格式输出，不要包含其他文字：
-{{
-  "npcs": [
-    {{
-      "name": "人物姓名",
-      "occupation": "职业",
-      "role": "角色类型（neighbor/colleague/friend/family_member/witness/other）",
-      "relation": "与受害者关系",
-      "background": "背景故事",
-      "statements": ["陈述1", "陈述2", "陈述3"]
-    }}
-  ]
-}}
-"""
-
-    try:
-        response = client.chat.completions.create(
-            model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
-            messages=[
-                {"role": "system", "content": "你是专业的人物角色生成专家，擅长为侦探故事设计丰富的人物关系网。"},
-                {"role": "user", "content": prompt}
-            ],
-            temperature=0.8,
-            response_format={"type": "json_object"}
-        )
-
-        result = response.choices[0].message.content
-        return json.loads(result)
-    except Exception as e:
-        print(f"LLM NPC生成失败: {e}")
+        print(f"LLM案件总结失败: {e}")
         return None
-
-def summarize_case(case_data):
-    """使用大模型总结案件"""
-    evidences = "\n".join([f"- {e['name']}: {e.get('hint', '')}" for e in case_data.get('evidences', []) if e.get('discovered')])
-
-    prompt = f"""
-请总结以下案件调查进展：
-
-案件标题：{case_data.get('title', '')}
-案件描述：{case_data.get('description', '')}
-受害者：{case_data.get('victim', {}).get('name', '')}
-已发现证据：
-{evidences}
-
-请总结调查进展，指出关键线索，并给出下一步调查建议。
-"""
-
-    try:
-        response = client.chat.completions.create(
-            model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
-            messages=[
-                {"role": "system", "content": "你是侦探助手，擅长总结案件和提供建议。"},
-                {"role": "user", "content": prompt}
-            ],
-            temperature=0.5
-        )
-
-        return response.choices[0].message.content.strip()
-    except Exception as e:
-        print(f"LLM总结失败: {e}")
-        return "总结失败"

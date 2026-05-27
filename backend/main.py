@@ -7,18 +7,30 @@ from dotenv import load_dotenv
 import os
 import copy
 import random
+import json
 
 load_dotenv()
 
 from database import SessionLocal, engine, Base
 from models import City, Case, Evidence, NPC, Relation
 from schemas import CityCreate, CityResponse, CaseResponse, EvidenceResponse, NPCResponse
-from generators import generate_city, generate_case, search_by_clue, validate_accusation, generate_id
-from llm_service import generate_evidences_with_llm, validate_evidence_searchability, analyze_evidence_with_llm, generate_interrogation, summarize_case
+from generators import generate_city, generate_case, generate_case_with_workflow, search_by_clue, validate_accusation, generate_id
+from llm_service import (
+    generate_case_core_with_llm,
+    generate_crime_scene_with_llm,
+    generate_evidence_chain_with_llm,
+    generate_person_info_with_llm,
+    validate_case_with_llm,
+    generate_evidences_with_llm, 
+    validate_evidence_searchability, 
+    analyze_evidence_with_llm, 
+    generate_interrogation, 
+    summarize_case
+)
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title=os.getenv("GAME_NAME", "Detective Game API"), version="1.0.0")
+app = FastAPI(title=os.getenv("GAME_NAME", "Detective Game API"), version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -34,6 +46,8 @@ def get_db():
         yield db
     finally:
         db.close()
+
+# ==================== 城市相关接口 ====================
 
 @app.post("/api/cities/", response_model=CityResponse)
 def create_city(city_create: CityCreate, db: Session = Depends(get_db)):
@@ -69,22 +83,28 @@ def delete_city(city_id: str, db: Session = Depends(get_db)):
     db.commit()
     return {"message": "City deleted successfully"}
 
+# ==================== 案件相关接口（新版本） ====================
+
 @app.post("/api/cities/{city_id}/cases/", response_model=dict)
 def create_case(city_id: str, db: Session = Depends(get_db)):
+    """创建案件（使用五步骤LLM生成流程）"""
     db_city = db.query(City).filter(City.id == city_id).first()
     if db_city is None:
         raise HTTPException(status_code=404, detail="City not found")
     
     city_data = db_city.data
-    case_data = generate_case(city_data)
+    case_data = generate_case_with_workflow(city_data)
+    
+    # 确保数据格式兼容
+    case_data = normalize_case_data(case_data)
     
     db_case = Case(
         id=case_data["id"],
         city_id=city_id,
         type=case_data["type"],
-        title=case_data["title"],
-        description=case_data["description"],
-        difficulty=case_data["difficulty"],
+        title=case_data.get("title", generate_case_title(case_data)),
+        description=case_data.get("description", case_data.get("story_summary", "案件描述")),
+        difficulty=case_data.get("difficulty", "medium"),
         status="pending",
         data=case_data,
         created_at=datetime.now()
@@ -93,10 +113,18 @@ def create_case(city_id: str, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(db_case)
     
+    # 打印调试信息
+    print_case_debug_info(case_data)
+    
     return case_data
 
 @app.get("/api/cities/{city_id}/cases/", response_model=list)
 def list_cases(city_id: str, db: Session = Depends(get_db)):
+    """获取城市的所有案件"""
+    db_city = db.query(City).filter(City.id == city_id).first()
+    if db_city is None:
+        raise HTTPException(status_code=404, detail="City not found")
+    
     cases = db.query(Case).filter(Case.city_id == city_id).all()
     return [case.data for case in cases]
 
@@ -107,34 +135,7 @@ def get_case(case_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Case not found")
     
     case_data = db_case.data
-    
-    print("\n" + "="*80)
-    print("案件详情 - 控制台调试信息")
-    print("="*80)
-    print(f"案件ID: {case_data['id']}")
-    print(f"案件类型: {case_data['type']}")
-    print(f"案件标题: {case_data['title']}")
-    print(f"案件描述: {case_data['description']}")
-    print(f"难度: {case_data['difficulty']}")
-    print(f"状态: {case_data['status']}")
-    print(f"案发地点: {case_data['location']['name']}")
-    print("\n【受害者信息】")
-    print(f"  姓名: {case_data['victim']['name']}")
-    print(f"  职业: {case_data['victim']['occupation']}")
-    print("\n【嫌疑人信息】")
-    print(f"  姓名: {case_data['suspect']['name']}")
-    print(f"  职业: {case_data['suspect']['occupation']}")
-    print("\n【证据列表】")
-    for idx, evidence in enumerate(case_data['evidences'], 1):
-        status = "已发现" if evidence['discovered'] else "未发现"
-        level = {1: '现场证据', 2: '线索证据', 3: '关键证据', 4: '隐藏证据'}.get(evidence['level'], '未知')
-        print(f"  {idx}. [{level}] {evidence['name']} - {status}")
-        if evidence['discovered']:
-            print(f"     描述: {evidence['description']}")
-            print(f"     提示: {evidence['hint']}")
-            if evidence.get('required_clue'):
-                print(f"     需要线索: {evidence['required_clue']}")
-    print("="*80 + "\n")
+    print_case_debug_info(case_data)
     
     return case_data
 
@@ -163,14 +164,17 @@ def search_clue(case_id: str, keyword: dict, db: Session = Depends(get_db)):
     case_data = copy.deepcopy(db_case.data)
     search_keyword = keyword.get("keyword", "").strip()
     
-    # 直接在API中处理嫌疑人揭示逻辑
-    suspect_name = case_data['suspect'].get('name', '')
-    if suspect_name and (search_keyword in suspect_name or suspect_name in search_keyword):
-        case_data['suspect']['revealed'] = True
+    # 处理嫌疑人揭示逻辑（支持新旧数据格式）
+    murderer_name = case_data.get('murderer', {}).get('name', '') or case_data.get('suspect', {}).get('name', '')
+    if murderer_name and (search_keyword in murderer_name or murderer_name in search_keyword):
+        if 'murderer' in case_data:
+            case_data['murderer']['revealed'] = True
+        if 'suspect' in case_data:
+            case_data['suspect']['revealed'] = True
     
+    # 搜索证据（支持新旧数据格式）
     results = search_by_clue(case_data, search_keyword)
     
-    # 使用深度复制确保SQLAlchemy检测到所有嵌套变化
     db_case.data = copy.deepcopy(case_data)
     db.commit()
     db.refresh(db_case)
@@ -189,7 +193,11 @@ def accuse_suspect(case_id: str, suspect_id: dict, db: Session = Depends(get_db)
         raise HTTPException(status_code=404, detail="Case not found")
     
     case_data = db_case.data
-    is_correct = validate_accusation(case_data, suspect_id.get("suspect_id", ""))
+    accused_name = suspect_id.get("suspect_id", "")
+    
+    # 支持新旧数据格式
+    real_murderer = case_data.get('murderer', {}).get('name', '') or case_data.get('suspect', {}).get('name', '')
+    is_correct = accused_name == real_murderer
     
     case_data["status"] = "solved" if is_correct else "failed"
     db_case.status = case_data["status"]
@@ -201,382 +209,298 @@ def accuse_suspect(case_id: str, suspect_id: dict, db: Session = Depends(get_db)
         "message": "案件告破！" if is_correct else "指控失败，请继续调查。"
     }
 
-@app.get("/api/health")
-def health_check():
-    return {"status": "healthy", "timestamp": datetime.now().isoformat()}
+# ==================== 五步骤流程分步接口 ====================
 
-def _generate_fallback_evidences(case_info):
-    """本地回退生成证物（当大模型调用失败时使用）"""
-    victim = case_info.get("victim", {})
-    suspect = case_info.get("suspect", {})
-    location = case_info.get("location", {})
-
-    victim_name = victim.get("name", "")
-    suspect_name = suspect.get("name", "")
-    location_name = location.get("name", "") if isinstance(location, dict) else location
-
-    evidences = []
-
-    surface_templates = [
-        {"name": f"现场照片", "type": "现场证据", "description": f"在{location_name}拍摄的照片，显示现场状态", "clues": ["照片", "现场"]},
-        {"name": f"指纹样本", "type": "现场证据", "description": f"在{location_name}发现的指纹，需要对比", "clues": ["指纹"]},
-        {"name": f"目击者证词", "type": "现场证据", "description": f"有人看到{suspect_name}在{location_name}附近出现", "clues": ["证词", "目击者", suspect_name]},
-        {"name": f"破损物品", "type": "现场证据", "description": f"在{location_name}发现的破损物品", "clues": ["物品"]},
-    ]
-
-    shallow_templates = [
-        {"name": f"{victim_name}的手机", "type": "线索证据", "description": f"里面有和{suspect_name}的通话记录", "clues": ["手机", "通话", suspect_name, victim_name]},
-        {"name": f"{suspect_name}的车辆", "type": "线索证据", "description": f"{suspect_name}的车辆在{location_name}附近被监控拍到", "clues": ["车辆", "监控", suspect_name]},
-        {"name": f"银行转账记录", "type": "线索证据", "description": f"显示{victim_name}向{suspect_name}转账", "clues": ["转账", "银行", victim_name, suspect_name]},
-    ]
-
-    deep_templates = [
-        {"name": f"{victim_name}的日记", "type": "关键证据", "description": f"记录了{victim_name}与{suspect_name}之间的矛盾", "clues": ["日记", victim_name, suspect_name]},
-        {"name": f"法医鉴定报告", "type": "关键证据", "description": f"确认{victim_name}的死亡原因", "clues": ["法医", "鉴定", victim_name]},
-        {"name": f"{suspect_name}的不在场证明", "type": "关键证据", "description": f"证明{suspect_name}在案发时间不在{location_name}", "clues": ["不在场证明", suspect_name]},
-    ]
-
-    # 所有可能关联的人物
-    all_people = [victim_data, suspect_data] + npc_list
-    
-    for i, template in enumerate(surface_templates):
-        # 随机选择关联人物（现场证据可能不关联任何人）
-        person = random.choice(all_people) if random.random() > 0.5 else None
-        
-        evidences.append({
-            "id": str(uuid.uuid4()),
-            "name": template["name"],
-            "type": template["type"],
-            "level": 1,
-            "description": template["description"],
-            "hint": template["description"],
-            "clues": template["clues"],
-            "required_clue": "",
-            "is_key": False,
-            "discovered": True,
-            "related_person_id": person["id"] if person else None,
-            "person_info": person,
-            "depends_on": []
-        })
-
-    for template in shallow_templates:
-        # 随机选择关联人物
-        person = random.choice(all_people)
-        
-        evidences.append({
-            "id": str(uuid.uuid4()),
-            "name": template["name"],
-            "type": template["type"],
-            "level": 2,
-            "description": template["description"],
-            "hint": template["description"],
-            "clues": template["clues"],
-            "required_clue": template["clues"][0],
-            "is_key": False,
-            "discovered": False,
-            "related_person_id": person["id"],
-            "person_info": person,
-            "depends_on": []
-        })
-
-    for template in deep_templates:
-        # 随机选择关联人物（不再固定为嫌疑人）
-        person = random.choice(all_people)
-        
-        evidences.append({
-            "id": str(uuid.uuid4()),
-            "name": template["name"],
-            "type": template["type"],
-            "level": 3,
-            "description": template["description"],
-            "hint": template["description"],
-            "clues": template["clues"],
-            "required_clue": "",
-            "is_key": True,
-            "discovered": False,
-            "related_person_id": person["id"],
-            "person_info": person,
-            "depends_on": []
-        })
-
-    print(f"本地回退生成了 {len(evidences)} 个证物:")
-    for e in evidences:
-        print(f"  - {e.get('name')}: {e.get('type')}")
-
-    return evidences
-
-@app.post("/api/cities/{city_id}/cases/llm/", response_model=dict)
-def create_case_with_llm(city_id: str, db: Session = Depends(get_db)):
+@app.post("/api/cities/{city_id}/cases/workflow/step1/", response_model=dict)
+def workflow_step1(city_id: str, db: Session = Depends(get_db)):
+    """Step 1: 生成核心人物和作案方式"""
     db_city = db.query(City).filter(City.id == city_id).first()
     if db_city is None:
         raise HTTPException(status_code=404, detail="City not found")
-
+    
     city_data = db_city.data
-
-    print("\n" + "="*60)
-    print("步骤1: 本地生成案件基本信息")
-    print("="*60)
-
-    # 使用LLM生成NPC（use_llm=True）
-    local_case = generate_case(city_data, use_llm=True)
-
-    victim = local_case["victim"]
-    suspect = local_case["suspect"]
-    location = local_case["location"]
-    other_npcs = local_case.get("other_npcs", [])
-
-    print(f"受害者: {victim['name']} ({victim['occupation']})")
-    print(f"嫌疑人: {suspect['name']} ({suspect['occupation']})")
-    print(f"关系: {suspect.get('relation', '未知')}")
-    print(f"地点: {location['name']}")
-    print(f"其他NPC: {len(other_npcs)} 人")
-    for npc in other_npcs:
-        print(f"  - {npc['name']}: {npc['role']} ({npc['occupation']})")
-
-    print("\n" + "="*60)
-    print("步骤2: 调用大模型生成证物")
-    print("="*60)
-
-    case_info_for_llm = {
-        "victim": victim,
-        "suspect": suspect,
-        "location": location,
-        "other_npcs": other_npcs
-    }
-
-    try:
-        llm_result = generate_evidences_with_llm(case_info_for_llm)
-
-        if llm_result is None:
-            print("⚠️ 大模型返回为空，尝试使用本地生成...")
-            llm_evidences = _generate_fallback_evidences(case_info_for_llm)
-        else:
-            llm_evidences = llm_result.get("evidences", [])
-            print(f"大模型生成了 {len(llm_evidences)} 个证物:")
-            for e in llm_evidences:
-                print(f"  - {e.get('name')}: {e.get('type')}")
-    except Exception as e:
-        print(f"⚠️ 大模型调用失败: {e}")
-        print("自动回退到本地生成...")
-        llm_evidences = _generate_fallback_evidences(case_info_for_llm)
-
-    print("\n" + "="*60)
-    print("步骤3: 本地校验证物搜索性")
-    print("="*60)
-
-    validation_result = validate_evidence_searchability(case_info_for_llm, llm_evidences)
-
-    validated_evidences = validation_result["evidences"]
-
-    print("\n" + "="*60)
-    print("步骤4: 组装最终案件数据")
-    print("="*60)
-
-    # 所有可能关联的人物
-    all_people = [victim, suspect] + other_npcs
+    case_core = generate_case_core_with_llm(city_data)
     
-    # 为证据添加人物关联
-    evidences_with_person = []
-    for e in validated_evidences:
-        level = e.get("level", 1)
-        person_info = None
-        related_person_id = None
-        
-        # 根据证据等级决定是否关联人物
-        probability = 0.3 if level == 1 else 0.7 if level == 2 else 1.0
-        
-        if all_people and random.random() <= probability:
-            person = random.choice(all_people)
-            person_info = person
-            related_person_id = person["id"]
-        
-        evidences_with_person.append({
-            "id": generate_id(),
-            "name": e.get("name", ""),
-            "type": e.get("type", "现场证据"),
-            "level": level,
-            "description": e.get("description", ""),
-            "hint": e.get("hint", ""),
-            "clues": e.get("clues", []),
-            "location_id": location.get("id", generate_id()),
-            "related_person_id": related_person_id,
-            "is_key": e.get("is_key", False),
-            "discovered": level == 1,
-            "analyzed": False,
-            "required_clue": e.get("required_clue"),
-            "reveals_person": False,
-            "person_info": person_info,
-            "depends_on": []
-        })
+    if not case_core:
+        case_core = generate_case_core_fallback(city_data)
     
-    case_data = {
-        "id": generate_id(),
-        "type": "llm_evidence",
-        "title": local_case.get("title", "神秘案件"),
-        "description": local_case.get("description", "一宗离奇的谋杀案"),
-        "difficulty": "hard",
-        "status": "pending",
-        "city_id": city_id,
-        "location": location,
-        "victim": victim,
-        "suspect": suspect,
-        "other_npcs": local_case.get("other_npcs", []),
-        "evidences": evidences_with_person,
-        "created_at": datetime.now().isoformat()
+    # 保存到session（临时）
+    db_city.data['_workflow_state'] = {'step1': case_core}
+    db.commit()
+    
+    return case_core
+
+@app.post("/api/cities/{city_id}/cases/workflow/step2/", response_model=dict)
+def workflow_step2(city_id: str, case_core: dict = None, db: Session = Depends(get_db)):
+    """Step 2: 生成案发现场"""
+    db_city = db.query(City).filter(City.id == city_id).first()
+    if db_city is None:
+        raise HTTPException(status_code=404, detail="City not found")
+    
+    # 使用传入的case_core或从session获取
+    core = case_core or db_city.data.get('_workflow_state', {}).get('step1')
+    if not core:
+        raise HTTPException(status_code=400, detail="Step 1 not completed")
+    
+    crime_scene = generate_crime_scene_with_llm(core)
+    
+    if not crime_scene:
+        crime_scene = generate_crime_scene_fallback(core)
+    
+    # 更新session状态
+    db_city.data['_workflow_state'] = {
+        'step1': core,
+        'step2': crime_scene
     }
+    db.commit()
+    
+    return crime_scene
 
-    print(f"案件标题: {case_data['title']}")
-    print(f"受害者: {case_data['victim']['name']}")
-    print(f"嫌疑人: {case_data['suspect']['name']}")
-    print(f"共 {len(case_data['evidences'])} 个证物")
+@app.post("/api/cities/{city_id}/cases/workflow/step3/", response_model=dict)
+def workflow_step3(city_id: str, case_core: dict = None, crime_scene: dict = None, db: Session = Depends(get_db)):
+    """Step 3: 生成证据链"""
+    db_city = db.query(City).filter(City.id == city_id).first()
+    if db_city is None:
+        raise HTTPException(status_code=404, detail="City not found")
+    
+    state = db_city.data.get('_workflow_state', {})
+    core = case_core or state.get('step1')
+    scene = crime_scene or state.get('step2')
+    
+    if not core or not scene:
+        raise HTTPException(status_code=400, detail="Step 1 or Step 2 not completed")
+    
+    evidence_result = generate_evidence_chain_with_llm(core, scene)
+    
+    if not evidence_result:
+        evidence_chain = generate_evidence_chain_fallback(core, scene)
+    else:
+        evidence_chain = evidence_result.get('evidence_chain', [])
+    
+    db_city.data['_workflow_state'] = {
+        'step1': core,
+        'step2': scene,
+        'step3': evidence_chain
+    }
+    db.commit()
+    
+    return {"evidence_chain": evidence_chain}
 
-    print("\n" + "="*60)
-    print("步骤5: 保存到数据库")
-    print("="*60)
+@app.post("/api/cities/{city_id}/cases/workflow/step4/", response_model=dict)
+def workflow_step4(city_id: str, case_core: dict = None, db: Session = Depends(get_db)):
+    """Step 4: 生成人物信息"""
+    db_city = db.query(City).filter(City.id == city_id).first()
+    if db_city is None:
+        raise HTTPException(status_code=404, detail="City not found")
+    
+    core = case_core or db_city.data.get('_workflow_state', {}).get('step1')
+    if not core:
+        raise HTTPException(status_code=400, detail="Step 1 not completed")
+    
+    person_info = generate_person_info_with_llm(core)
+    
+    if not person_info:
+        person_info = generate_person_info_fallback(core)
+    
+    state = db_city.data.get('_workflow_state', {})
+    db_city.data['_workflow_state'] = {
+        **state,
+        'step4': person_info
+    }
+    db.commit()
+    
+    return person_info
 
+@app.post("/api/cities/{city_id}/cases/workflow/step5/", response_model=dict)
+def workflow_step5(city_id: str, case_data: dict = None, db: Session = Depends(get_db)):
+    """Step 5: 校验并创建完整案件"""
+    db_city = db.query(City).filter(City.id == city_id).first()
+    if db_city is None:
+        raise HTTPException(status_code=404, detail="City not found")
+    
+    # 使用传入的case_data或从session组装
+    if case_data:
+        full_case = case_data
+    else:
+        state = db_city.data.get('_workflow_state', {})
+        if not all(k in state for k in ['step1', 'step2', 'step3', 'step4']):
+            raise HTTPException(status_code=400, detail="Not all steps completed")
+        
+        full_case = {
+            **state['step1'],
+            'crime_scene': state['step2'],
+            'evidence_chain': state['step3'],
+            'person_info': state['step4'],
+            'id': generate_id(),
+            'created_at': datetime.now().isoformat()
+        }
+    
+    # LLM校验
+    validation = validate_case_with_llm(full_case)
+    
+    if validation and validation.get('is_valid'):
+        print(f"✅ 校验通过！评分: {validation.get('score')}/100")
+    else:
+        full_case = validate_case_fallback(full_case)
+    
+    # 标准化数据格式
+    full_case = normalize_case_data(full_case)
+    
+    # 保存到数据库
     db_case = Case(
-        id=case_data["id"],
+        id=full_case["id"],
         city_id=city_id,
-        type=case_data["type"],
-        title=case_data["title"],
-        description=case_data["description"],
-        difficulty=case_data["difficulty"],
+        type=full_case["type"],
+        title=full_case.get("title", generate_case_title(full_case)),
+        description=full_case.get("description", full_case.get("story_summary", "案件描述")),
+        difficulty=full_case.get("difficulty", "medium"),
         status="pending",
-        data=case_data,
+        data=full_case,
         created_at=datetime.now()
     )
     db.add(db_case)
     db.commit()
     db.refresh(db_case)
+    
+    # 清除session状态
+    if '_workflow_state' in db_city.data:
+        del db_city.data['_workflow_state']
+    db.commit()
+    
+    print_case_debug_info(full_case)
+    
+    return {
+        "case": full_case,
+        "validation": validation,
+        "message": "案件创建成功！"
+    }
 
-    print(f"案件已保存，ID: {db_case.id}")
-    print("="*60 + "\n")
+# ==================== 辅助函数 ====================
 
+def normalize_case_data(case_data):
+    """标准化案件数据格式，确保兼容性"""
+    # 添加缺失的字段
+    if 'title' not in case_data:
+        case_data['title'] = generate_case_title(case_data)
+    
+    if 'description' not in case_data:
+        case_data['description'] = case_data.get('story_summary', '案件描述')
+    
+    if 'difficulty' not in case_data:
+        case_data['difficulty'] = 'medium'
+    
+    # 确保type字段存在
+    if 'type' not in case_data:
+        case_data['type'] = case_data.get('case_type', 'murder')
+    
+    # 确保evidence_chain格式正确
+    if 'evidence_chain' in case_data:
+        for evidence in case_data['evidence_chain']:
+            if 'id' not in evidence:
+                evidence['id'] = generate_id()
+            if 'discovered' not in evidence:
+                evidence['discovered'] = False
+            if 'analyzed' not in evidence:
+                evidence['analyzed'] = False
+    
+    # 兼容旧格式（evidences字段）
+    if 'evidences' not in case_data and 'evidence_chain' in case_data:
+        case_data['evidences'] = case_data['evidence_chain']
+    
+    # 添加案件状态
+    if 'status' not in case_data:
+        case_data['status'] = 'pending'
+    
     return case_data
 
-@app.post("/api/cases/{case_id}/evidence/{evidence_name}/analyze", response_model=dict)
-def analyze_evidence(case_id: str, evidence_name: str, db: Session = Depends(get_db)):
-    db_case = db.query(Case).filter(Case.id == case_id).first()
-    if db_case is None:
-        raise HTTPException(status_code=404, detail="Case not found")
+def generate_case_title(case_data):
+    """生成案件标题"""
+    case_type = case_data.get('case_type', 'case')
+    victim = case_data.get('victim', {})
+    victim_name = victim.get('name', '受害者')
     
-    analysis = analyze_evidence_with_llm(db_case.data, evidence_name)
-    
-    return {
-        "evidence_name": evidence_name,
-        "analysis": analysis
+    titles = {
+        'murder': f"{victim_name}谋杀案",
+        'theft': f"{victim_name}家被盗",
+        'fraud': f"{victim_name}被骗",
+        'missing_person': f"{victim_name}失踪"
     }
+    
+    return titles.get(case_type, f"{victim_name}案件")
 
-@app.post("/api/cases/{case_id}/interrogate/{npc_name}", response_model=dict)
-def interrogate_npc(case_id: str, npc_name: str, db: Session = Depends(get_db)):
-    db_case = db.query(Case).filter(Case.id == case_id).first()
-    if db_case is None:
-        raise HTTPException(status_code=404, detail="Case not found")
+def print_case_debug_info(case_data):
+    """打印案件调试信息"""
+    print("\n" + "="*80)
+    print("📋 案件详情 - 控制台调试信息")
+    print("="*80)
+    print(f"案件ID: {case_data.get('id', 'N/A')}")
+    print(f"案件类型: {case_data.get('case_type', case_data.get('type', 'N/A'))}")
+    print(f"案件标题: {case_data.get('title', 'N/A')}")
+    print(f"案件描述: {case_data.get('description', case_data.get('story_summary', 'N/A'))[:100]}...")
+    print(f"难度: {case_data.get('difficulty', 'N/A')}")
+    print(f"状态: {case_data.get('status', 'N/A')}")
+    print(f"案发地点: {case_data.get('location', {}).get('name', 'N/A')}")
     
-    case_data = db_case.data
+    print("\n👤【受害者信息】")
+    victim = case_data.get('victim', {})
+    print(f"  姓名: {victim.get('name', 'N/A')}")
+    print(f"  职业: {victim.get('occupation', 'N/A')}")
+    print(f"  年龄: {victim.get('age', 'N/A')}")
     
-    # 查找NPC信息
-    npc_info = None
-    if case_data['victim']['name'] == npc_name:
-        npc_info = case_data['victim']
-        npc_info['role'] = 'victim'
-    elif case_data['suspect']['name'] == npc_name:
-        npc_info = case_data['suspect']
-        npc_info['role'] = 'suspect'
-    else:
-        for npc in case_data.get('other_npcs', []):
-            if npc['name'] == npc_name:
-                npc_info = npc
-                break
+    print("\n🔪【凶手信息】")
+    murderer = case_data.get('murderer', case_data.get('suspect', {}))
+    print(f"  姓名: {murderer.get('name', 'N/A')}")
+    print(f"  职业: {murderer.get('occupation', 'N/A')}")
+    print(f"  与受害者关系: {murderer.get('relation_to_victim', murderer.get('relation', 'N/A'))}")
+    print(f"  动机: {murderer.get('motive', 'N/A')}")
+    print(f"  手法: {murderer.get('method', 'N/A')}")
     
-    # 如果找到NPC，先尝试使用预设的陈述
-    if npc_info and npc_info.get('statements'):
-        # 如果有预设陈述，返回其中一个
-        import random
-        response = random.choice(npc_info['statements'])
-        source = "预设陈述"
-    else:
-        # 否则使用LLM生成
-        response = generate_interrogation(db_case.data, npc_name)
-        source = "AI生成"
+    print("\n👥【嫌疑人列表】")
+    suspects = case_data.get('suspects', [])
+    for idx, suspect in enumerate(suspects, 1):
+        print(f"  {idx}. {suspect.get('name', 'N/A')} - {suspect.get('relation_to_victim', 'N/A')}")
     
-    return {
-        "npc_name": npc_name,
-        "response": response,
-        "source": source,
-        "npc_info": npc_info if npc_info else None
-    }
+    print("\n🔍【证据链】")
+    evidences = case_data.get('evidence_chain', case_data.get('evidences', []))
+    level_names = {1: '表面', 2: '线索', 3: '关键', 4: '误导'}
+    
+    for idx, evidence in enumerate(evidences, 1):
+        level = level_names.get(evidence.get('level'), '未知')
+        key_mark = ' ⭐' if evidence.get('is_key') else ''
+        print(f"  {idx}. [{level}]{key_mark} {evidence.get('name', 'N/A')}")
+        print(f"     类型: {evidence.get('type', 'N/A')}")
+        print(f"     关联人物: {evidence.get('related_person', '无')}")
+        print(f"     描述: {evidence.get('description', 'N/A')[:50]}...")
+    
+    print("\n" + "="*80)
 
-@app.get("/api/cases/{case_id}/npcs", response_model=dict)
-def get_case_npcs(case_id: str, db: Session = Depends(get_db)):
-    """获取案件中的所有相关人员"""
-    db_case = db.query(Case).filter(Case.id == case_id).first()
-    if db_case is None:
-        raise HTTPException(status_code=404, detail="Case not found")
-    
-    case_data = db_case.data
-    
-    npcs = []
-    
-    # 添加受害者
-    npcs.append({
-        'id': case_data['victim']['id'],
-        'name': case_data['victim']['name'],
-        'role': 'victim',
-        'occupation': case_data['victim']['occupation'],
-        'revealed': True,
-        'is_real': False
-    })
-    
-    # 添加嫌疑人
-    npcs.append({
-        'id': case_data['suspect']['id'],
-        'name': case_data['suspect']['name'],
-        'role': 'suspect',
-        'occupation': case_data['suspect']['occupation'],
-        'relation': case_data['suspect'].get('relation', ''),
-        'revealed': case_data['suspect']['revealed'],
-        'is_real': True,
-        'background': case_data['suspect'].get('background', '')
-    })
-    
-    # 添加其他NPC
-    for npc in case_data.get('other_npcs', []):
-        npcs.append({
-            'id': npc['id'],
-            'name': npc['name'],
-            'role': npc['role'],
-            'occupation': npc['occupation'],
-            'relation': npc.get('relation', ''),
-            'revealed': npc['revealed'],
-            'is_real': npc['is_real'],
-            'background': npc.get('background', '')
-        })
-    
-    return {
-        "npcs": npcs,
-        "count": len(npcs)
-    }
+# ==================== 备用生成函数（从generators.py导入） ====================
 
-@app.post("/api/cases/{case_id}/summarize", response_model=dict)
-def summarize_case_progress(case_id: str, db: Session = Depends(get_db)):
-    db_case = db.query(Case).filter(Case.id == case_id).first()
-    if db_case is None:
-        raise HTTPException(status_code=404, detail="Case not found")
-    
-    summary = summarize_case(db_case.data)
-    
-    return {
-        "summary": summary
-    }
+def generate_case_core_fallback(city_data):
+    from generators import generate_case_core_fallback as fallback
+    return fallback(city_data)
+
+def generate_crime_scene_fallback(case_core):
+    from generators import generate_crime_scene_fallback as fallback
+    return fallback(case_core)
+
+def generate_evidence_chain_fallback(case_core, crime_scene):
+    from generators import generate_evidence_chain_fallback as fallback
+    return fallback(case_core, crime_scene)
+
+def generate_person_info_fallback(case_core):
+    from generators import generate_person_info_fallback as fallback
+    return fallback(case_core)
+
+def validate_case_fallback(case_data):
+    from generators import validate_case_fallback as fallback
+    return fallback(case_data)
+
+# ==================== 健康检查 ====================
+
+@app.get("/api/health")
+def health_check():
+    return {"status": "healthy", "timestamp": datetime.now().isoformat()}
 
 if __name__ == "__main__":
-    host = os.getenv("HOST", "0.0.0.0")
-    port = int(os.getenv("PORT", 8000))
-    debug = os.getenv("DEBUG", "true").lower() == "true"
-    
-    print(f"Starting {os.getenv('GAME_NAME', 'Detective Game')} API")
-    print(f"Host: {host}:{port}")
-    print(f"Debug Mode: {'Enabled' if debug else 'Disabled'}")
-    
-    uvicorn.run("main:app", host=host, port=port, reload=debug)
+    uvicorn.run(app, host="0.0.0.0", port=8000)

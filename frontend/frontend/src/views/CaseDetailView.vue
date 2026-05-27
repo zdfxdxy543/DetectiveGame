@@ -35,13 +35,13 @@ const goBack = () => {
 }
 
 const searchClue = async (keyword = null) => {
-  const searchKeyword = keyword || clueInput.value.trim()
+  const searchKeyword = (typeof keyword === 'string' ? keyword : null) || clueInput.value.trim()
   if (!searchKeyword) return
   
   hasSearched.value = true
   await caseStore.searchClue(searchKeyword)
   gameStore.advanceTime(15)
-  if (!keyword) {
+  if (!keyword || typeof keyword !== 'string') {
     clueInput.value = ''
   }
 }
@@ -157,19 +157,19 @@ onMounted(async () => {
             <div>
               <div class="flex items-center gap-3 mb-2">
                 <span class="bg-purple-600 px-3 py-1 rounded-full text-sm">
-                  {{ caseStore.activeCase.data.type === 'murder' ? '谋杀案' : 
-                     caseStore.activeCase.data.type === 'theft' ? '盗窃案' : 
-                     caseStore.activeCase.data.type === 'assault' ? '袭击案' : 
-                     caseStore.activeCase.data.type === 'fraud' ? '诈骗案' : '失踪案' }}
+                  {{ caseStore.caseType === 'murder' ? '谋杀案' : 
+                     caseStore.caseType === 'theft' ? '盗窃案' : 
+                     caseStore.caseType === 'assault' ? '袭击案' : 
+                     caseStore.caseType === 'fraud' ? '诈骗案' : '失踪案' }}
                 </span>
-                <span class="text-slate-400">案件编号: {{ caseStore.activeCase.id.slice(0, 8).toUpperCase() }}</span>
+                <span class="text-slate-400">案件编号: {{ caseStore.activeCase?.id?.slice(0, 8).toUpperCase() || 'N/A' }}</span>
               </div>
-              <h1 class="text-2xl font-bold mb-2">{{ caseStore.activeCase.data.title }}</h1>
-              <p class="text-purple-200">{{ caseStore.activeCase.data.description }}</p>
+              <h1 class="text-2xl font-bold mb-2">{{ caseStore.caseTitle }}</h1>
+              <p class="text-purple-200">{{ caseStore.caseDescription }}</p>
             </div>
             <div class="text-right">
               <div class="text-sm text-slate-400">案发时间</div>
-              <div class="font-mono">{{ formatDate(new Date(caseStore.activeCase.data.created_at)) }}</div>
+              <div class="font-mono">{{ caseStore.activeCase?.data?.created_at ? formatDate(new Date(caseStore.activeCase.data.created_at)) : 'N/A' }}</div>
             </div>
           </div>
         </div>
@@ -183,8 +183,8 @@ onMounted(async () => {
               </div>
               <div class="bg-slate-700/50 rounded-lg p-4">
                 <div>
-                  <div class="font-medium">{{ caseStore.activeCase.data.location?.name || '未知' }}</div>
-                  <div class="text-sm text-slate-400">{{ caseStore.activeCase.data.location?.district || '未知区域' }}</div>
+                  <div class="font-medium">{{ caseStore.location?.name || '未知' }}</div>
+                  <div class="text-sm text-slate-400">{{ caseStore.location?.type || '未知' }}</div>
                 </div>
               </div>
             </div>
@@ -420,28 +420,28 @@ onMounted(async () => {
               <div class="space-y-2 text-sm">
                 <div class="flex justify-between">
                   <span class="text-slate-400">案件类型</span>
-                  <span>{{ caseStore.activeCase.data.type === 'murder' ? '谋杀案' : 
-                          caseStore.activeCase.data.type === 'theft' ? '盗窃案' : 
-                          caseStore.activeCase.data.type === 'assault' ? '袭击案' : 
-                          caseStore.activeCase.data.type === 'fraud' ? '诈骗案' : '失踪案' }}</span>
+                  <span>{{ caseStore.caseType === 'murder' ? '谋杀案' : 
+                          caseStore.caseType === 'theft' ? '盗窃案' : 
+                          caseStore.caseType === 'assault' ? '袭击案' : 
+                          caseStore.caseType === 'fraud' ? '诈骗案' : '失踪案' }}</span>
                 </div>
                 <div class="flex justify-between">
                   <span class="text-slate-400">难度</span>
                   <span :class="[
-                    caseStore.activeCase.data.difficulty === 'easy' ? 'text-green-400' :
-                    caseStore.activeCase.data.difficulty === 'medium' ? 'text-yellow-400' : 'text-red-400'
+                    caseStore.activeCase?.data?.difficulty === 'easy' ? 'text-green-400' :
+                    caseStore.activeCase?.data?.difficulty === 'medium' ? 'text-yellow-400' : 'text-red-400'
                   ]">
-                    {{ caseStore.activeCase.data.difficulty === 'easy' ? '简单' : 
-                        caseStore.activeCase.data.difficulty === 'medium' ? '中等' : '复杂' }}
+                    {{ caseStore.activeCase?.data?.difficulty === 'easy' ? '简单' : 
+                        caseStore.activeCase?.data?.difficulty === 'medium' ? '中等' : '复杂' }}
                   </span>
                 </div>
                 <div class="flex justify-between">
                   <span class="text-slate-400">受害者</span>
-                  <span>{{ caseStore.activeCase.data.victim?.name || '未知' }}</span>
+                  <span>{{ caseStore.victim?.name || '未知' }}</span>
                 </div>
                 <div class="flex justify-between">
                   <span class="text-slate-400">案发地点</span>
-                  <span>{{ caseStore.activeCase.data.location?.name || '未知' }}</span>
+                  <span>{{ caseStore.location?.name || '未知' }}</span>
                 </div>
               </div>
             </div>
