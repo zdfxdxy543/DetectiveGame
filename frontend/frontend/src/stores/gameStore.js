@@ -15,6 +15,8 @@ export const useGameStore = defineStore('game', () => {
     totalTime: 0
   })
   const cities = ref([])
+  const npcs = ref([])
+  const interrogationHistory = ref([])
 
   const isPlaying = computed(() => gamePhase.value === 'city' || gamePhase.value === 'investigation')
 
@@ -111,7 +113,42 @@ export const useGameStore = defineStore('game', () => {
     gamePhase.value = 'city'
     currentCase.value = null
     collectedEvidence.value = []
+    npcs.value = []
+    interrogationHistory.value = []
   }
+
+  const loadNPCs = async (caseId) => {
+    try {
+      const result = await api.cases.getNPCs(caseId)
+      npcs.value = result.npcs || []
+    } catch (error) {
+      console.error('Failed to load NPCs:', error)
+    }
+  }
+
+  const interrogateNPC = async (npcName) => {
+    try {
+      const result = await api.cases.interrogate(currentCase.value.id, npcName)
+      
+      const record = {
+        npcName: result.npc_name,
+        response: result.response,
+        timestamp: new Date().toLocaleTimeString(),
+        source: result.source
+      }
+      
+      interrogationHistory.value.push(record)
+      
+      return result
+    } catch (error) {
+      console.error('Failed to interrogate NPC:', error)
+      throw error
+    }
+  }
+
+  const getRevealedNPCs = computed(() => {
+    return npcs.value.filter(npc => npc.revealed || npc.role === 'victim')
+  })
 
   return {
     currentCity,
@@ -122,7 +159,10 @@ export const useGameStore = defineStore('game', () => {
     playerName,
     stats,
     cities,
+    npcs,
+    interrogationHistory,
     isPlaying,
+    getRevealedNPCs,
     initializeGame,
     loadCities,
     createCity,
@@ -134,6 +174,8 @@ export const useGameStore = defineStore('game', () => {
     endCase,
     collectEvidence,
     analyzeEvidence,
+    loadNPCs,
+    interrogateNPC,
     goToMenu,
     goToCity
   }

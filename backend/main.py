@@ -3,6 +3,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 import uvicorn
+from dotenv import load_dotenv
+import os
+
+load_dotenv()
 
 from database import SessionLocal, engine, Base
 from models import City, Case, Evidence, NPC, Relation
@@ -12,7 +16,7 @@ from llm_service import generate_evidences_with_llm, validate_evidence_searchabi
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="Detective Game API", version="1.0.0")
+app = FastAPI(title=os.getenv("GAME_NAME", "Detective Game API"), version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -275,16 +279,21 @@ def create_case_with_llm(city_id: str, db: Session = Depends(get_db)):
     print("步骤1: 本地生成案件基本信息")
     print("="*60)
 
-    local_case = generate_case(city_data)
+    # 使用LLM生成NPC（use_llm=True）
+    local_case = generate_case(city_data, use_llm=True)
 
     victim = local_case["victim"]
     suspect = local_case["suspect"]
     location = local_case["location"]
+    other_npcs = local_case.get("other_npcs", [])
 
     print(f"受害者: {victim['name']} ({victim['occupation']})")
     print(f"嫌疑人: {suspect['name']} ({suspect['occupation']})")
     print(f"关系: {suspect.get('relation', '未知')}")
     print(f"地点: {location['name']}")
+    print(f"其他NPC: {len(other_npcs)} 人")
+    for npc in other_npcs:
+        print(f"  - {npc['name']}: {npc['role']} ({npc['occupation']})")
 
     print("\n" + "="*60)
     print("步骤2: 调用大模型生成证物")
@@ -293,7 +302,8 @@ def create_case_with_llm(city_id: str, db: Session = Depends(get_db)):
     case_info_for_llm = {
         "victim": victim,
         "suspect": suspect,
-        "location": location
+        "location": location,
+        "other_npcs": other_npcs
     }
 
     try:
@@ -407,11 +417,89 @@ def interrogate_npc(case_id: str, npc_name: str, db: Session = Depends(get_db)):
     if db_case is None:
         raise HTTPException(status_code=404, detail="Case not found")
     
-    response = generate_interrogation(db_case.data, npc_name)
+    case_data = db_case.data
+    
+    # 查找NPC信息
+    npc_info = None
+    if case_data['victim']['name'] == npc_name:
+        npc_info = case_data['victim']
+        npc_info['role'] = 'victim'
+    elif case_data['suspect']['name'] == npc_name:
+        npc_info = case_data['suspect']
+        npc_info['role'] = 'suspect'
+    else:
+        for npc in case_data.get('other_npcs', []):
+            if npc['name'] == npc_name:
+                npc_info = npc
+                break
+    
+    # 如果找到NPC，先尝试使用预设的陈述
+    if npc_info and npc_info.get('statements'):
+        # 如果有预设陈述，返回其中一个
+        import random
+        response = random.choice(npc_info['statements'])
+        source = "预设陈述"
+    else:
+        # 否则使用LLM生成
+        response = generate_interrogation(db_case.data, npc_name)
+        source = "AI生成"
     
     return {
         "npc_name": npc_name,
-        "response": response
+        "response": response,
+        "source": source,
+        "npc_info": npc_info if npc_info else None
+    }
+
+@app.get("/api/cases/{case_id}/npcs", response_model=dict)
+def get_case_npcs(case_id: str, db: Session = Depends(get_db)):
+    """获取案件中的所有相关人员"""
+    db_case = db.query(Case).filter(Case.id == case_id).first()
+    if db_case is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    
+    case_data = db_case.data
+    
+    npcs = []
+    
+    # 添加受害者
+    npcs.append({
+        'id': case_data['victim']['id'],
+        'name': case_data['victim']['name'],
+        'role': 'victim',
+        'occupation': case_data['victim']['occupation'],
+        'revealed': True,
+        'is_real': False
+    })
+    
+    # 添加嫌疑人
+    npcs.append({
+        'id': case_data['suspect']['id'],
+        'name': case_data['suspect']['name'],
+        'role': 'suspect',
+        'occupation': case_data['suspect']['occupation'],
+        'relation': case_data['suspect'].get('relation', ''),
+        'revealed': case_data['suspect']['revealed'],
+        'is_real': True,
+        'background': case_data['suspect'].get('background', '')
+    })
+    
+    # 添加其他NPC
+    for npc in case_data.get('other_npcs', []):
+        npcs.append({
+            'id': npc['id'],
+            'name': npc['name'],
+            'role': npc['role'],
+            'occupation': npc['occupation'],
+            'relation': npc.get('relation', ''),
+            'revealed': npc['revealed'],
+            'is_real': npc['is_real'],
+            'background': npc.get('background', '')
+        })
+    
+    return {
+        "npcs": npcs,
+        "count": len(npcs)
     }
 
 @app.post("/api/cases/{case_id}/summarize", response_model=dict)
@@ -427,4 +515,12 @@ def summarize_case_progress(case_id: str, db: Session = Depends(get_db)):
     }
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    host = os.getenv("HOST", "0.0.0.0")
+    port = int(os.getenv("PORT", 8000))
+    debug = os.getenv("DEBUG", "true").lower() == "true"
+    
+    print(f"🚀 Starting {os.getenv('GAME_NAME', 'Detective Game')} API")
+    print(f"📡 Host: {host}:{port}")
+    print(f"🔧 Debug Mode: {'Enabled' if debug else 'Disabled'}")
+    
+    uvicorn.run("main:app", host=host, port=port, reload=debug)

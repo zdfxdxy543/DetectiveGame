@@ -1,4 +1,4 @@
-const BASE_URL = 'http://localhost:8000/api'
+const BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api'
 
 export const api = {
   cities: {
@@ -91,6 +91,21 @@ export const api = {
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({ suspect_id: suspectId })
+      })
+      return response.json()
+    },
+    
+    getNPCs: async (caseId) => {
+      const response = await fetch(`${BASE_URL}/cases/${caseId}/npcs`)
+      return response.json()
+    },
+    
+    interrogate: async (caseId, npcName) => {
+      const response = await fetch(`${BASE_URL}/cases/${caseId}/interrogate/${encodeURIComponent(npcName)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        }
       })
       return response.json()
     }

@@ -297,6 +297,72 @@ def generate_interrogation(case_data, npc_name):
         print(f"LLM对话生成失败: {e}")
         return "无可奉告"
 
+def generate_npcs_with_llm(case_info):
+    """使用大模型生成案件相关人员（NPC）"""
+    victim = case_info.get('victim', {})
+    suspect = case_info.get('suspect', {})
+    location = case_info.get('location', {})
+
+    victim_name = victim.get('name', '')
+    suspect_name = suspect.get('name', '')
+    location_name = location.get('name', '') if isinstance(location, dict) else location
+
+    prompt = f"""
+你是一名资深侦探小说作家，请为以下案件生成相关的人物角色。
+
+【案件信息】
+- 受害者：{victim_name}，职业：{victim.get('occupation', '')}
+- 嫌疑人：{suspect_name}，职业：{suspect.get('occupation', '')}，与受害者关系：{suspect.get('relation', '')}
+- 案发地点：{location_name}
+
+请生成4-6个与案件相关的人物，包括：
+1. 邻居：住在受害者附近的人
+2. 同事：与受害者或嫌疑人一起工作的人
+3. 朋友：受害者的朋友
+4. 家人：受害者的亲属
+5. 目击者：案发时在现场附近的人
+6. 其他相关人员：如保安、店主、快递员等
+
+【人物要求】
+1. 每个人物要有独特的姓名、职业、与受害者的关系
+2. 每个人物要有简短的背景故事（20-30字）
+3. 每个人物要有2-3条可以说的陈述/证词
+4. 人物之间可以有联系，但不要太多
+5. 部分人物可能掌握关键线索
+
+【输出格式要求】
+请按以下JSON格式输出，不要包含其他文字：
+{{
+  "npcs": [
+    {{
+      "name": "人物姓名",
+      "occupation": "职业",
+      "role": "角色类型（neighbor/colleague/friend/family_member/witness/other）",
+      "relation": "与受害者关系",
+      "background": "背景故事",
+      "statements": ["陈述1", "陈述2", "陈述3"]
+    }}
+  ]
+}}
+"""
+
+    try:
+        response = client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
+            messages=[
+                {"role": "system", "content": "你是专业的人物角色生成专家，擅长为侦探故事设计丰富的人物关系网。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.8,
+            response_format={"type": "json_object"}
+        )
+
+        result = response.choices[0].message.content
+        return json.loads(result)
+    except Exception as e:
+        print(f"LLM NPC生成失败: {e}")
+        return None
+
 def summarize_case(case_data):
     """使用大模型总结案件"""
     evidences = "\n".join([f"- {e['name']}: {e.get('hint', '')}" for e in case_data.get('evidences', []) if e.get('discovered')])
