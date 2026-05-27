@@ -1,169 +1,226 @@
-<script setup>import { ref } from 'vue';
-import { X } from 'lucide-vue-next';
-const emit = defineEmits(['object-clicked']);
-const hoveredObject = ref(null);
-const selectedObject = ref(null);
-const sceneObjects = ref([
- {
- id: 'desk',
- name: '书桌',
- type: 'furniture',
- shape: 'rectangle',
- x: 100,
- y: 80,
- width: 120,
- height: 60,
- color: '#8B4513',
- description: '一张木质书桌，表面有些凌乱，上面散落着一些文件和书籍。',
- clues: ['文件', '书籍', '书桌']
- },
- {
- id: 'chair',
- name: '椅子',
- type: 'furniture',
- shape: 'rectangle',
- x: 140,
- y: 145,
- width: 40,
- height: 50,
- color: '#A0522D',
- description: '一把办公椅，看起来有些陈旧，椅面上有一些污渍。',
- clues: ['椅子', '污渍']
- },
- {
- id: 'window',
- name: '窗户',
- type: 'structure',
- shape: 'rectangle',
- x: 300,
- y: 30,
- width: 80,
- height: 100,
- color: '#87CEEB',
- description: '一扇窗户，窗帘半拉开，可以看到窗外的景色。窗框上有一些灰尘。',
- clues: ['窗户', '窗帘', '灰尘']
- },
- {
- id: 'bookshelf',
- name: '书架',
- type: 'furniture',
- shape: 'rectangle',
- x: 400,
- y: 50,
- width: 60,
- height: 150,
- color: '#D2691E',
- description: '一个高大的书架，上面摆满了各种书籍，有几本书看起来recently被翻动过。',
- clues: ['书架', '书籍']
- },
- {
- id: 'sofa',
- name: '沙发',
- type: 'furniture',
- shape: 'rectangle',
- x: 200,
- y: 200,
- width: 150,
- height: 80,
- color: '#808080',
- description: '一张灰色沙发，看起来很舒适。沙发上有一个靠垫，旁边放着一个茶杯。',
- clues: ['沙发', '靠垫', '茶杯']
- },
- {
- id: 'table',
- name: '茶几',
- type: 'furniture',
- shape: 'rectangle',
- x: 240,
- y: 290,
- width: 70,
- height: 40,
- color: '#DEB887',
- description: '一个玻璃茶几，上面放着一些水果和一个果盘。',
- clues: ['茶几', '水果', '果盘']
- },
- {
- id: 'door',
- name: '门',
- type: 'structure',
- shape: 'rectangle',
- x: 20,
- y: 20,
- width: 40,
- height: 180,
- color: '#654321',
- description: '房间的入口门，门锁看起来完好。门把手上有一些指纹。',
- clues: ['门', '门锁', '指纹']
- },
- {
- id: 'plant',
- name: '盆栽',
- type: 'object',
- shape: 'circle',
- x: 450,
- y: 250,
- radius: 25,
- color: '#228B22',
- description: '一盆绿色植物，看起来有些枯萎，花盆旁边有一些泥土。',
- clues: ['植物', '泥土', '花盆']
- },
- {
- id: 'lamp',
- name: '台灯',
- type: 'object',
- shape: 'circle',
- x: 180,
- y: 50,
- radius: 15,
- color: '#FFD700',
- description: '一盏台灯，灯罩是黄色的，灯泡有些昏暗。',
- clues: ['台灯', '灯光']
- },
- {
- id: 'cabinet',
- name: '柜子',
- type: 'furniture',
- shape: 'rectangle',
- x: 350,
- y: 200,
- width: 80,
- height: 100,
- color: '#BC8F8F',
- description: '一个木质柜子，柜门紧闭，上面有一个小锁。',
- clues: ['柜子', '锁']
- }
-]);
+<script setup>
+import { ref, computed, watch } from 'vue'
+import { useCaseStore } from '../stores/caseStore'
+import { X } from 'lucide-vue-next'
+
+const emit = defineEmits(['object-clicked', 'search-clue'])
+
+const caseStore = useCaseStore()
+const hoveredObject = ref(null)
+const selectedObject = ref(null)
+
+const sceneData = computed(() => {
+  const data = caseStore.activeCase?.data
+  if (!data) return null
+  return {
+    location: data.location || {},
+    crimeScene: data.crime_scene || data.crimeScene || {},
+    evidenceChain: data.evidence_chain || data.evidences || []
+  }
+})
+
+const sceneObjects = computed(() => {
+  if (!sceneData.value) return []
+  
+  const { crimeScene, evidenceChain } = sceneData.value
+  const objects = crimeScene.objects || []
+  
+  return objects.map((obj, index) => {
+    const relatedEvidence = evidenceChain.filter(e => 
+      e.found_at?.includes(obj.name) || 
+      e.clues?.some(c => obj.name.includes(c) || c.includes(obj.name)) ||
+      e.hint?.includes(obj.name)
+    )
+    
+    const hasVisualData = obj.x !== undefined && obj.y !== undefined
+    const isRect = obj.shape === 'rectangle'
+    
+    return {
+      id: `obj-${index}`,
+      name: obj.name,
+      type: getObjectType(obj.name),
+      shape: obj.shape || (isRect ? 'rectangle' : 'circle'),
+      x: hasVisualData ? obj.x : 100 + (index % 4) * 100,
+      y: hasVisualData ? obj.y : 80 + Math.floor(index / 4) * 100,
+      width: obj.width || 100,
+      height: obj.height || 60,
+      radius: obj.radius || 25,
+      color: obj.color || getObjectColor(obj.name, relatedEvidence.length > 0),
+      description: obj.description || obj.status ? `${obj.name}，${obj.status || '状态正常'}` : obj.name,
+      status: obj.status || '正常',
+      hasEvidence: relatedEvidence.length > 0 || obj.has_evidence,
+      relatedEvidence: relatedEvidence,
+      clues: obj.clues || relatedEvidence.flatMap(e => e.clues || [])
+    }
+  })
+})
+
+const environment = computed(() => {
+  if (!sceneData.value?.crimeScene?.environment) return null
+  return sceneData.value.crimeScene.environment
+})
+
+function generateLayout(locationType, objectCount) {
+  const layouts = {
+    residence: [
+      { x: 80, y: 60, width: 140, height: 70 },
+      { x: 150, y: 140, width: 50, height: 60 },
+      { x: 300, y: 30, width: 100, height: 120 },
+      { x: 420, y: 50, width: 60, height: 160 },
+      { x: 180, y: 220, width: 160, height: 80 },
+      { x: 220, y: 310, width: 80, height: 45 },
+      { x: 10, y: 20, width: 50, height: 200 },
+      { x: 400, y: 250, radius: 30 },
+      { x: 100, y: 50, radius: 18 },
+      { x: 320, y: 200, width: 90, height: 110 }
+    ],
+    office: [
+      { x: 100, y: 80, width: 180, height: 90 },
+      { x: 320, y: 80, width: 60, height: 90 },
+      { x: 100, y: 200, width: 100, height: 120 },
+      { x: 250, y: 200, width: 150, height: 120 },
+      { x: 420, y: 30, width: 60, height: 80 },
+      { x: 10, y: 180, width: 70, height: 150 }
+    ],
+    park: [
+      { x: 50, y: 250, width: 120, height: 50 },
+      { x: 200, y: 150, radius: 35 },
+      { x: 350, y: 50, radius: 40 },
+      { x: 100, y: 80, width: 300, height: 10 },
+      { x: 400, y: 150, width: 80, height: 100 },
+      { x: 50, y: 150, radius: 25 }
+    ],
+    shop: [
+      { x: 50, y: 50, width: 120, height: 200 },
+      { x: 200, y: 250, width: 150, height: 80 },
+      { x: 380, y: 50, width: 100, height: 150 },
+      { x: 380, y: 220, width: 100, height: 100 },
+      { x: 200, y: 50, width: 150, height: 80 }
+    ],
+    default: [
+      { x: 100, y: 80, width: 120, height: 70 },
+      { x: 250, y: 100, width: 100, height: 80 },
+      { x: 380, y: 50, width: 80, height: 120 },
+      { x: 150, y: 200, width: 140, height: 80 },
+      { x: 320, y: 200, width: 120, height: 100 },
+      { x: 50, y: 150, width: 60, height: 60 }
+    ]
+  }
+  
+  const layout = layouts[locationType] || layouts.default
+  return layout.slice(0, objectCount)
+}
+
+function getObjectType(name, locationType) {
+  const furniture = ['桌', '椅', '沙', '床', '柜', '橱', '架', '沙']
+  const structure = ['门', '窗', '墙', '壁']
+  const outdoor = ['树', '灯', '桶', '径', '亭', '长椅']
+  
+  if (furniture.some(f => name.includes(f))) return 'furniture'
+  if (structure.some(s => name.includes(s))) return 'structure'
+  if (outdoor.some(o => name.includes(o))) return 'outdoor'
+  return 'object'
+}
+
+function getObjectShape(name) {
+  const round = ['灯', '树', '盆', '桶', '亭']
+  if (round.some(r => name.includes(r))) return 'circle'
+  return 'rectangle'
+}
+
+function getObjectColor(name, hasEvidence) {
+  if (hasEvidence) return '#A855F7'
+
+  const colorPalette = [
+    { keywords: ['桌', '茶几', '柜'], colors: ['#8B5A2B', '#A0522D', '#CD853F', '#D2691E'] },
+    { keywords: ['椅', '沙发', '床'], colors: ['#6B7280', '#4B5563', '#9CA3AF', '#78716C'] },
+    { keywords: ['窗'], colors: ['#87CEEB', '#B0E0E6', '#ADD8E6'] },
+    { keywords: ['门'], colors: ['#8B4513', '#654321', '#A0522D'] },
+    { keywords: ['书', '架', '文件'], colors: ['#D2691E', '#CD853F', '#8B4513'] },
+    { keywords: ['电脑', '电视', '屏'], colors: ['#374151', '#1F2937', '#111827'] },
+    { keywords: ['灯', '光'], colors: ['#FCD34D', '#FBBF24', '#F59E0B'] },
+    { keywords: ['树', '植', '草'], colors: ['#228B22', '#2E8B57', '#3CB371'] },
+    { keywords: ['桶', '箱'], colors: ['#6B7280', '#78716C', '#9CA3AF'] },
+    { keywords: ['监控', '摄'], colors: ['#DC2626', '#B91C1C'] },
+    { keywords: ['长椅', '椅'], colors: ['#92400E', '#78350F', '#B45309'] }
+  ]
+
+  for (const item of colorPalette) {
+    if (item.keywords.some(k => name.includes(k))) {
+      return item.colors[Math.floor(Math.random() * item.colors.length)]
+    }
+  }
+  
+  const defaultColors = ['#6366F1', '#8B5CF6', '#EC4899', '#14B8A6', '#F97316']
+  return defaultColors[Math.floor(Math.random() * defaultColors.length)]
+}
+
 const handleMouseEnter = (obj) => {
- hoveredObject.value = obj;
-};
+  hoveredObject.value = obj
+}
+
 const handleMouseLeave = () => {
- hoveredObject.value = null;
-};
+  hoveredObject.value = null
+}
+
 const handleClick = (obj) => {
- selectedObject.value = obj;
- emit('object-clicked', obj);
-};
+  selectedObject.value = obj
+  emit('object-clicked', obj)
+}
+
+const handleSearchClue = (keyword) => {
+  emit('search-clue', keyword)
+}
+
 const closeModal = () => {
- selectedObject.value = null;
-};
+  selectedObject.value = null
+}
+
 const getShapeStyle = (obj) => {
- if (obj.shape === 'rectangle') {
- return {
- x: obj.x,
- y: obj.y,
- width: obj.width,
- height: obj.height
- };
- }
- else if (obj.shape === 'circle') {
- return {
- cx: obj.x,
- cy: obj.y,
- r: obj.radius
- };
- }
- return {};
-};
+  if (obj.shape === 'rectangle') {
+    return {
+      x: obj.x,
+      y: obj.y,
+      width: obj.width,
+      height: obj.height
+    }
+  } else if (obj.shape === 'circle') {
+    return {
+      cx: obj.x,
+      cy: obj.y,
+      r: obj.radius
+    }
+  }
+  return {}
+}
+
+const getTextPosition = (obj) => {
+  if (obj.shape === 'rectangle') {
+    return {
+      x: obj.x + obj.width / 2,
+      y: obj.y + obj.height / 2 - 5
+    }
+  } else {
+    return {
+      x: obj.x,
+      y: obj.y - (obj.radius || 30) - 8
+    }
+  }
+}
+
+const getTooltipPosition = (obj) => {
+  if (obj.shape === 'rectangle') {
+    return {
+      left: Math.min(obj.x + obj.width / 2, 400),
+      top: obj.y + obj.height + 10
+    }
+  } else {
+    return {
+      left: Math.min(obj.x, 400),
+      top: obj.y - (obj.radius || 30) - 60
+    }
+  }
+}
 </script>
 
 <template>
@@ -176,137 +233,205 @@ const getShapeStyle = (obj) => {
         </svg>
         案发现场平面图
       </h2>
-      <span class="text-xs text-slate-400">点击物体查看详情</span>
+      <div v-if="environment" class="text-xs text-slate-400">
+        {{ environment.time_of_day || '时间未知' }} · {{ environment.weather || '' }} · {{ environment.condition || '' }}
+      </div>
     </div>
     
-    <div class="relative bg-slate-900 rounded-lg overflow-hidden" style="height: 350px;">
+    <div v-if="!sceneData" class="text-center py-8 text-slate-400">
+      暂无案发现场数据
+    </div>
+    
+    <div v-else class="relative bg-slate-900 rounded-lg overflow-hidden" style="height: 350px;">
       <svg viewBox="0 0 500 350" class="w-full h-full">
         <defs>
           <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
-            <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#374151" stroke-width="0.5"/>
+            <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#1F2937" stroke-width="0.5"/>
           </pattern>
+          <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+            <feDropShadow dx="2" dy="2" stdDeviation="2" flood-opacity="0.5"/>
+          </filter>
+          <filter id="glow">
+            <feGaussianBlur stdDeviation="4" result="coloredBlur"/>
+            <feMerge>
+              <feMergeNode in="coloredBlur"/>
+              <feMergeNode in="SourceGraphic"/>
+            </feMerge>
+          </filter>
+          <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#0F172A"/>
+            <stop offset="100%" stop-color="#1E293B"/>
+          </linearGradient>
         </defs>
         
-        <rect width="500" height="350" fill="url(#grid)" />
+        <rect width="500" height="350" fill="url(#bgGrad)" />
+        <rect width="500" height="350" fill="url(#grid)" opacity="0.3"/>
         
-        <rect x="5" y="5" width="490" height="340" fill="none" stroke="#6B7280" stroke-width="2" rx="4" />
+        <rect x="5" y="5" width="490" height="340" fill="none" stroke="#475569" stroke-width="2" rx="4" stroke-dasharray="8,4"/>
         
         <g v-for="obj in sceneObjects" :key="obj.id">
-          <rect
-            v-if="obj.shape === 'rectangle'"
-            :x="obj.x"
-            :y="obj.y"
-            :width="obj.width"
-            :height="obj.height"
-            :fill="obj.color"
-            :stroke="hoveredObject?.id === obj.id ? '#A855F7' : '#1F2937'"
-            stroke-width="2"
-            class="cursor-pointer transition-all duration-200"
-            :class="{ 'opacity-70': hoveredObject && hoveredObject.id !== obj.id }"
-            @mouseenter="handleMouseEnter(obj)"
-            @mouseleave="handleMouseLeave"
-            @click="handleClick(obj)"
-          />
+          <g v-if="obj.shape === 'rectangle'">
+            <rect
+              :x="obj.x"
+              :y="obj.y"
+              :width="obj.width"
+              :height="obj.height"
+              :fill="obj.color"
+              :stroke="hoveredObject?.id === obj.id ? '#C084FC' : obj.hasEvidence ? '#A855F7' : '#374151'"
+              :stroke-width="obj.hasEvidence ? 3 : 2"
+              :filter="obj.hasEvidence ? 'url(#glow)' : 'url(#shadow)'"
+              rx="4"
+              class="cursor-pointer transition-all duration-200"
+              :class="{ 'opacity-70': hoveredObject && hoveredObject.id !== obj.id, 'scale-105': hoveredObject?.id === obj.id }"
+              @mouseenter="handleMouseEnter(obj)"
+              @mouseleave="handleMouseLeave"
+              @click="handleClick(obj)"
+            />
+            <rect
+              v-if="obj.hasEvidence"
+              :x="obj.x + 4"
+              :y="obj.y + 4"
+              :width="obj.width - 8"
+              :height="obj.height - 8"
+              fill="none"
+              stroke="#E9D5FF"
+              stroke-width="1"
+              stroke-dasharray="4,2"
+              rx="2"
+              class="pointer-events-none"
+            />
+          </g>
           
-          <circle
-            v-else-if="obj.shape === 'circle'"
-            :cx="obj.x"
-            :cy="obj.y"
-            :r="obj.radius"
-            :fill="obj.color"
-            :stroke="hoveredObject?.id === obj.id ? '#A855F7' : '#1F2937'"
-            stroke-width="2"
-            class="cursor-pointer transition-all duration-200"
-            :class="{ 'opacity-70': hoveredObject && hoveredObject.id !== obj.id }"
-            @mouseenter="handleMouseEnter(obj)"
-            @mouseleave="handleMouseLeave"
-            @click="handleClick(obj)"
-          />
+          <g v-else-if="obj.shape === 'circle'">
+            <circle
+              :cx="obj.x"
+              :cy="obj.y"
+              :r="obj.radius"
+              :fill="obj.color"
+              :stroke="hoveredObject?.id === obj.id ? '#C084FC' : obj.hasEvidence ? '#A855F7' : '#374151'"
+              :stroke-width="obj.hasEvidence ? 3 : 2"
+              :filter="obj.hasEvidence ? 'url(#glow)' : 'url(#shadow)'"
+              class="cursor-pointer transition-all duration-200"
+              :class="{ 'opacity-70': hoveredObject && hoveredObject.id !== obj.id, 'scale-110': hoveredObject?.id === obj.id }"
+              @mouseenter="handleMouseEnter(obj)"
+              @mouseleave="handleMouseLeave"
+              @click="handleClick(obj)"
+            />
+          </g>
           
           <text
-            :x="obj.shape === 'rectangle' ? obj.x + obj.width/2 : obj.x"
-            :y="obj.shape === 'rectangle' ? obj.y + obj.height/2 - 5 : obj.y - 5"
+            v-if="obj.shape === 'rectangle' && obj.width > 40 && obj.height > 20"
+            :x="obj.x + obj.width/2"
+            :y="obj.y + obj.height/2 + 4"
             text-anchor="middle"
             fill="white"
-            font-size="12"
-            class="pointer-events-none select-none"
+            font-size="10"
+            font-weight="500"
+            class="pointer-events-none select-none drop-shadow-md"
           >
             {{ obj.name }}
           </text>
+          
+          <text
+            v-else-if="obj.shape === 'circle' && obj.radius > 15"
+            :x="obj.x"
+            :y="obj.y + 4"
+            text-anchor="middle"
+            fill="white"
+            font-size="9"
+            font-weight="500"
+            class="pointer-events-none select-none drop-shadow-md"
+          >
+            {{ obj.name }}
+          </text>
+          
+          <circle
+            v-if="obj.hasEvidence"
+            :cx="obj.shape === 'rectangle' ? obj.x + obj.width - 8 : obj.x + obj.radius - 5"
+            :cy="obj.shape === 'rectangle' ? obj.y + 8 : obj.y - obj.radius + 5"
+            r="5"
+            fill="#EF4444"
+            stroke="white"
+            stroke-width="1"
+            class="animate-pulse"
+          />
         </g>
       </svg>
       
       <div
         v-if="hoveredObject"
-        class="absolute bg-slate-700/95 text-white px-3 py-2 rounded-lg text-sm pointer-events-none z-10"
+        class="absolute bg-slate-700/95 text-white px-3 py-2 rounded-lg text-sm pointer-events-none z-10 whitespace-nowrap"
         :style="{
-          left: hoveredObject.x + 'px',
-          top: hoveredObject.y + (hoveredObject.shape === 'rectangle' ? hoveredObject.height + 10 : hoveredObject.radius + 10) + 'px'
+          left: getTooltipPosition(hoveredObject).left + 'px',
+          top: getTooltipPosition(hoveredObject).top + 'px'
         }"
       >
-        {{ hoveredObject.name }} - {{ hoveredObject.type === 'furniture' ? '家具' : hoveredObject.type === 'structure' ? '结构' : '物品' }}
+        <div class="font-medium">{{ hoveredObject.name }}</div>
+        <div class="text-xs text-slate-300">{{ hoveredObject.description }}</div>
+        <div v-if="hoveredObject.hasEvidence" class="text-xs text-purple-400 mt-1">
+          🔍 存在线索
+        </div>
       </div>
     </div>
     
-    <div class="mt-4 flex flex-wrap gap-2">
-      <div class="flex items-center gap-2 text-xs text-slate-400">
-        <span class="w-4 h-4 rounded" style="background-color: #8B4513;"></span>
-        <span>家具</span>
-      </div>
-      <div class="flex items-center gap-2 text-xs text-slate-400">
-        <span class="w-4 h-4 rounded" style="background-color: #87CEEB;"></span>
-        <span>结构</span>
-      </div>
-      <div class="flex items-center gap-2 text-xs text-slate-400">
-        <span class="w-4 h-4 rounded-full" style="background-color: #228B22;"></span>
-        <span>物品</span>
-      </div>
+    <div v-if="sceneObjects.some(o => o.hasEvidence)" class="mt-2 text-xs text-slate-400 flex items-center gap-2">
+      <span class="text-purple-400">●</span> 发光物品可能藏有线索，点击查看详情
     </div>
   </div>
-  
-  <div v-if="selectedObject" class="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50" @click.self="closeModal">
-    <div class="bg-slate-800 rounded-xl p-6 max-w-md w-full">
-      <div class="flex items-center justify-between mb-4">
-        <div class="flex items-center gap-2">
-          <svg class="w-6 h-6 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-          </svg>
-          <h3 class="text-lg font-semibold">{{ selectedObject.name }}</h3>
-        </div>
-        <button @click="closeModal" class="text-slate-400 hover:text-white">
+
+  <Teleport to="body">
+    <div 
+      v-if="selectedObject" 
+      class="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50"
+      @click.self="closeModal"
+    >
+      <div class="bg-slate-800 rounded-xl max-w-md w-full p-6 relative">
+        <button 
+          @click="closeModal" 
+          class="absolute top-4 right-4 text-slate-400 hover:text-white"
+        >
           <X class="w-5 h-5" />
         </button>
-      </div>
-      
-      <div class="space-y-4">
-        <div>
-          <div class="text-sm text-slate-400 mb-1">描述</div>
-          <p class="text-slate-200">{{ selectedObject.description }}</p>
-        </div>
         
-        <div>
-          <div class="text-sm text-slate-400 mb-1">可能的搜索关键词</div>
-          <div class="flex flex-wrap gap-2">
-            <span
-              v-for="clue in selectedObject.clues"
-              :key="clue"
-              class="text-xs bg-purple-600/30 text-purple-300 px-2 py-1 rounded cursor-pointer hover:bg-purple-600/50"
-              @click="closeModal(); $emit('search-clue', clue)"
-            >
-              {{ clue }}
-            </span>
+        <h3 class="text-xl font-bold mb-2">{{ selectedObject.name }}</h3>
+        <p class="text-slate-400 text-sm mb-4">{{ selectedObject.description }}</p>
+        
+        <div class="mb-4">
+          <div class="text-sm text-slate-300 mb-2">状态: {{ selectedObject.status }}</div>
+          <div class="text-sm text-slate-300">
+            类型: {{ 
+              selectedObject.type === 'furniture' ? '家具' : 
+              selectedObject.type === 'structure' ? '建筑结构' : 
+              selectedObject.type === 'outdoor' ? '户外设施' : '物品' 
+            }}
           </div>
         </div>
-      </div>
-      
-      <div class="mt-4 pt-4 border-t border-slate-700">
-        <button
-          @click="closeModal()"
-          class="w-full bg-slate-700 hover:bg-slate-600 px-4 py-2 rounded-lg transition-colors"
-        >
-          关闭
-        </button>
+        
+        <div v-if="selectedObject.relatedEvidence?.length > 0" class="mb-4">
+          <div class="text-sm font-medium text-purple-400 mb-2">相关线索:</div>
+          <div class="space-y-2">
+            <div 
+              v-for="evidence in selectedObject.relatedEvidence" 
+              :key="evidence.id"
+              class="bg-slate-700/50 rounded-lg p-3"
+            >
+              <div class="font-medium text-sm">{{ evidence.name }}</div>
+              <div class="text-xs text-slate-400 mt-1">{{ evidence.hint }}</div>
+            </div>
+          </div>
+        </div>
+        
+        <div class="flex flex-wrap gap-2 mt-4">
+          <button
+            v-for="clue in selectedObject.clues?.slice(0, 4) || []"
+            :key="clue"
+            @click="handleSearchClue(clue); closeModal()"
+            class="text-xs bg-purple-600/50 hover:bg-purple-600 px-3 py-1.5 rounded-full transition-colors"
+          >
+            搜索: {{ clue }}
+          </button>
+        </div>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>

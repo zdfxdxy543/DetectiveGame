@@ -108,7 +108,7 @@ def generate_crime_scene_with_llm(case_core):
     method = case_core.get('murderer', {}).get('method', '')
 
     prompt = f"""
-你是一名犯罪现场勘查专家，请为以下案件设计案发现场。
+你是一名犯罪现场勘查专家和室内设计师，请为以下案件设计案发现场。
 
 【案件信息】
 - 案件类型：{case_type}
@@ -116,14 +116,19 @@ def generate_crime_scene_with_llm(case_core):
 - 地点类型：{location.get('type', '')}
 - 作案手法：{method}
 
-请设计：
+【设计要求】
+请设计一个真实的、有层次感的案发现场平面图。SVG画布是500x350，你需要为每个物品设计：
+- x, y: 物品左上角坐标
+- width, height: 物品尺寸（矩形物品）或 radius: 物品半径（圆形物品）
+- shape: "rectangle" 或 "circle"
+- color: 参考色值（如：桌子用棕色，窗户用浅蓝色等）
 
-1. **现场环境描述**：详细描述案发现场的布局、状态、天气等
-2. **现场物品清单**：列出5-8个关键物品，每个物品需要：
-   - 名称
-   - 描述（包含该物品在案件中的意义）
-   - 状态（如：完好、破损、移动过等）
-   - 是否可能藏有证据
+【地点类型对应的常见物品布局规律】
+- residence/公寓: 门在角落，窗户在墙边，家具（桌、椅、沙发的）中间
+- office/办公室: 办公桌靠墙，电脑在桌上，文件柜在角落
+- park/公园: 树木分散，长椅在小径旁，垃圾桶定点放置
+
+请设计5-8个物品，要有合理的空间分布，不要重叠太多。
 
 请按以下JSON格式输出：
 {{
@@ -138,9 +143,17 @@ def generate_crime_scene_with_llm(case_core):
       "name": "物品名称",
       "description": "物品描述和在案件中的意义",
       "status": "状态描述",
-      "has_evidence": true
+      "has_evidence": true,
+      "shape": "rectangle或circle",
+      "x": 数字,
+      "y": 数字,
+      "width": 数字(矩形用),
+      "height": 数字(矩形用),
+      "radius": 数字(圆形用),
+      "color": "#颜色代码"
     }}
-  ]
+  ],
+  "layout_description": "布局描述，帮助理解物品的空间关系"
 }}
 
 输出必须是有效的JSON格式，不要包含其他文字。
@@ -150,10 +163,10 @@ def generate_crime_scene_with_llm(case_core):
         response = client.chat.completions.create(
             model=os.getenv("OPENAI_MODEL", "gpt-3.5-turbo"),
             messages=[
-                {"role": "system", "content": "你是专业的犯罪现场设计师，擅长构建真实的案发现场。"},
+                {"role": "system", "content": "你是专业的犯罪现场设计师，擅长构建真实的、有层次感的案发现场。"},
                 {"role": "user", "content": prompt}
             ],
-            temperature=0.7,
+            temperature=0.8,
             response_format={"type": "json_object"}
         )
 
@@ -311,7 +324,119 @@ def generate_person_info_with_llm(case_core):
         print(f"LLM人物信息生成失败: {e}")
         return None
 
-# ==================== Step 5: 校验证据链 ====================
+# ==================== Step 5: 设计案发现场可视化布局 ====================
+
+def design_scene_layout_with_llm(case_core, crime_scene, evidence_chain):
+    """使用大模型为案发现场物品设计可视化布局"""
+    location = case_core.get('location', {})
+    location_type = location.get('type', 'residence')
+    objects = crime_scene.get('objects', [])
+    evidences = evidence_chain or []
+
+    objects_info = "\n".join([
+        f"- {obj.get('name')}: {obj.get('description', '')[:50]}... (has_evidence: {obj.get('has_evidence', False)})"
+        for obj in objects
+    ])
+
+    evidence_placements = "\n".join([
+        f"- {e.get('name')} (clues: {e.get('clues', [])}, found_at: {e.get('found_at', '')})"
+        for e in evidences if e.get('found_at')
+    ])
+
+    prompt = f"""
+你是一名犯罪现场勘查专家和UI设计师，请为案发现场设计一个美观的平面图布局。
+
+【画布信息】
+- SVG画布尺寸：500x350像素
+- 坐标系统：x从左到右，y从上到下
+- 物品放置区域：x: 10-490, y: 10-340
+
+【案发地点类型】
+{location_type}
+
+【地点类型参考布局】
+- residence/公寓: 门通常在角落(左下或左上)，窗户沿墙分布，家具（桌、椅、沙发）在中间区域
+- office/办公室: 办公桌靠墙排列，电脑/文件柜在桌上或旁边，走廊在中间
+- park/公园: 树木分散在各处，长椅沿小径，垃圾桶在固定点
+- shop/商店: 货架排列整齐，收银台靠门，橱窗靠墙
+
+【现场物品清单】
+{objects_info}
+
+【证据与物品关联】
+{evidence_placements}
+
+请为每个物品设计：
+1. shape: "rectangle"(矩形) 或 "circle"(圆形)
+   - 大型家具（桌、柜、床、沙发）用矩形
+   - 小型物品（灯、盆栽、垃圾桶）用圆形
+   - 窗户、门可以用细长矩形
+
+2. x, y: 左上角坐标（矩形）或中心坐标（圆形）
+   - 不要超出画布边界
+   - 物品之间可以有适当重叠但不严重遮挡
+   - 保持视觉平衡
+
+3. width, height: 矩形尺寸
+   - 桌子/书桌: 宽100-160, 高50-80
+   - 椅子: 宽40-60, 高40-60
+   - 沙发: 宽120-180, 高60-100
+   - 窗户: 宽60-120, 高80-150
+   - 门: 宽40-60, 高120-200
+   - 书架/柜子: 宽60-100, 高100-160
+
+4. radius: 圆形半径
+   - 台灯: 15-25
+   - 盆栽/树木: 20-40
+   - 垃圾桶: 15-25
+
+5. color: 填充颜色（使用以下色值之一）
+   - 棕色系(家具): #8B4513, #A0522D, #CD853F, #D2691E, #DEB887
+   - 灰色系(电子产品): #374151, #4B5563, #6B7280
+   - 蓝色系(窗户/水体): #87CEEB, #B0E0E6, #ADD8E6
+   - 绿色系(植物): #228B22, #2E8B57, #3CB371
+   - 黄色系(灯光): #FCD34D, #FBBF24, #FFD700
+   - 红色系(警示/血迹): #DC2626, #B91C1C
+   - 多彩: #6366F1, #8B5CF6, #EC4899, #14B8A6, #F97316
+
+请按以下JSON格式输出：
+{{
+  "layout_design": [
+    {{
+      "name": "物品名称（必须与上面清单中的名称完全一致）",
+      "shape": "rectangle或circle",
+      "x": 数字,
+      "y": 数字,
+      "width": 数字(矩形用),
+      "height": 数字(矩形用),
+      "radius": 数字(圆形用),
+      "color": "#颜色代码"
+    }}
+  ],
+  "layout_description": "简要描述布局创意"
+}}
+
+输出必须是有效的JSON格式，不要包含其他文字。
+"""
+
+    try:
+        response = client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-4"),
+            messages=[
+                {"role": "system", "content": "你是专业的UI设计师，擅长创造美观的平面布局。"},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.8,
+            response_format={"type": "json_object"}
+        )
+
+        result = response.choices[0].message.content
+        return json.loads(result)
+    except Exception as e:
+        print(f"LLM布局设计失败: {e}")
+        return None
+
+# ==================== Step 5: 校验案件 ====================
 
 def validate_case_with_llm(case_data):
     """使用大模型校验案件数据的完整性和合理性"""

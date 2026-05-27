@@ -39,7 +39,7 @@ export const useCaseStore = defineStore('case', () => {
     if (data.murderer) {
       const murdererRevealed = data.murderer.revealed || data._murdererRevealed
       if (murdererRevealed) {
-        npcs.push({ ...data.murderer, role: 'murderer' })
+        npcs.push({ ...data.murderer, role: 'suspect', is_murderer: true })
       }
     }
     
@@ -58,7 +58,9 @@ export const useCaseStore = defineStore('case', () => {
     if (data.person_info) {
       if (data.person_info.suspects_info) {
         data.person_info.suspects_info.forEach(s => {
-          npcs.push({ name: s.name, role: 'suspect', testimony: s.testimony, alibi: s.alibi })
+          if (s.revealed === true) {
+            npcs.push({ name: s.name, role: 'suspect', testimony: s.testimony, alibi: s.alibi })
+          }
         })
       }
     }

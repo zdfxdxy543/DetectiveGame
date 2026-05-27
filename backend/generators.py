@@ -125,13 +125,14 @@ def generate_case_with_workflow(city_data):
     Step 2: 生成案发现场环境和物品
     Step 3: 生成证据链
     Step 4: 生成人物详细信息
-    Step 5: 校验案件完整性
+    Step 5: 设计可视化布局并校验案件
     """
     from llm_service import (
         generate_case_core_with_llm,
         generate_crime_scene_with_llm,
         generate_evidence_chain_with_llm,
         generate_person_info_with_llm,
+        design_scene_layout_with_llm,
         validate_case_with_llm
     )
     
@@ -193,8 +194,29 @@ def generate_case_with_workflow(city_data):
     print(f"   ✅ 凶手证词已生成")
     print(f"   ✅ 嫌疑人信息已生成")
     
-    # ==================== Step 5: 校验案件 ====================
-    print("\n✅ Step 5: 校验案件完整性...")
+    # ==================== Step 5: 设计可视化布局并校验案件 ====================
+    print("\n🎨 Step 5: 设计案发现场可视化布局...")
+    
+    layout_result = design_scene_layout_with_llm(case_core, crime_scene, evidence_chain)
+    
+    if layout_result and layout_result.get('layout_design'):
+        layout_map = {item['name']: item for item in layout_result['layout_design']}
+        
+        for obj in crime_scene.get('objects', []):
+            layout_info = layout_map.get(obj['name'], {})
+            obj['x'] = layout_info.get('x', random_int(50, 350))
+            obj['y'] = layout_info.get('y', random_int(50, 250))
+            obj['width'] = layout_info.get('width', random_int(60, 120))
+            obj['height'] = layout_info.get('height', random_int(40, 80))
+            obj['radius'] = layout_info.get('radius', random_int(15, 30))
+            obj['shape'] = layout_info.get('shape', 'rectangle')
+            obj['color'] = layout_info.get('color', '#6B7280')
+        
+        print(f"   ✅ 可视化布局设计完成！({len(layout_result['layout_design'])}个物品)")
+        if layout_result.get('layout_description'):
+            print(f"   📝 {layout_result['layout_description'][:60]}...")
+    else:
+        print("   ⚠️ LLM布局设计失败，使用默认布局")
     
     # 合并所有数据
     case_data = {
@@ -206,6 +228,7 @@ def generate_case_with_workflow(city_data):
         'created_at': datetime.now().isoformat()
     }
     
+    print("\n🔍 校验案件完整性...")
     validation = validate_case_with_llm(case_data)
     
     if validation and validation.get('is_valid'):
@@ -560,9 +583,33 @@ def generate_case(city_data, use_llm=True):
 # ==================== 搜索和验证功能 ====================
 
 def search_by_clue(case_data, clue):
-    """根据线索搜索证据"""
+    """根据线索搜索证据（禁止通过人名搜索）"""
     found_evidences = []
     clue_lower = clue.lower()
+    
+    # 获取所有相关人物名字（用于过滤）
+    person_names = set()
+    
+    # 受害者
+    victim = case_data.get('victim', {})
+    if victim.get('name'):
+        person_names.add(victim['name'].lower())
+    
+    # 凶手
+    murderer = case_data.get('murderer', {})
+    if murderer.get('name'):
+        person_names.add(murderer['name'].lower())
+    
+    # 嫌疑人列表
+    suspects = case_data.get('suspects', [])
+    for s in suspects:
+        if s.get('name'):
+            person_names.add(s['name'].lower())
+    
+    # 如果搜索关键词是人名，不搜索证据
+    if clue_lower in person_names:
+        print(f"   ⚠️ 禁止通过人名搜索证据: {clue}")
+        return found_evidences
     
     all_evidence_lists = [
         case_data.get('evidences', []),
