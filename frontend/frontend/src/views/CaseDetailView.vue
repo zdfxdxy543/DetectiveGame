@@ -3,9 +3,10 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useGameStore } from '../stores/gameStore'
 import { useCaseStore } from '../stores/caseStore'
+import CrimeSceneMap from '../components/CrimeSceneMap.vue'
 import { 
   ArrowLeft, Clock, MapPin, User, Search, FileText, ChevronRight, 
-  AlertCircle, Eye, Lightbulb, History, X, Sparkles
+  AlertCircle, Eye, Lightbulb, History, X, Sparkles, Map
 } from 'lucide-vue-next'
 import { formatTime, formatDate } from '../utils/helpers'
 
@@ -21,6 +22,8 @@ const showAccuseModal = ref(false)
 const accusedSuspect = ref(null)
 const accusationResult = ref(null)
 const showSearchHistory = ref(false)
+const hasSearched = ref(false)
+const showSceneMap = ref(true)
 
 const caseId = computed(() => route.params.id)
 
@@ -31,12 +34,25 @@ const goBack = () => {
   router.push('/city')
 }
 
-const searchClue = async () => {
-  if (!clueInput.value.trim()) return
+const searchClue = async (keyword = null) => {
+  const searchKeyword = keyword || clueInput.value.trim()
+  if (!searchKeyword) return
   
-  await caseStore.searchClue(clueInput.value.trim())
+  hasSearched.value = true
+  await caseStore.searchClue(searchKeyword)
   gameStore.advanceTime(15)
-  clueInput.value = ''
+  if (!keyword) {
+    clueInput.value = ''
+  }
+}
+
+const handleSceneObjectClick = (obj) => {
+  console.log('Clicked object:', obj)
+}
+
+const handleSearchFromMap = (keyword) => {
+  clueInput.value = keyword
+  searchClue(keyword)
 }
 
 const viewEvidence = (evidence) => {
@@ -173,6 +189,17 @@ onMounted(async () => {
               </div>
             </div>
 
+            <div v-if="showSceneMap" class="bg-slate-800 rounded-xl p-4">
+              <div class="flex items-center gap-2 mb-4">
+                <Map class="w-5 h-5 text-purple-400" />
+                <h2 class="font-semibold">案发现场平面图</h2>
+              </div>
+              <CrimeSceneMap 
+                @object-clicked="handleSceneObjectClick"
+                @search-clue="handleSearchFromMap"
+              />
+            </div>
+
             <div class="bg-slate-800 rounded-xl p-4">
               <div class="flex items-center gap-2 mb-4">
                 <Search class="w-5 h-5 text-purple-400" />
@@ -246,7 +273,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div v-if="caseStore.surfaceEvidences.length + caseStore.shallowEvidences.length + caseStore.deepEvidences.length > 0" class="bg-slate-800 rounded-xl p-4">
+            <div v-if="hasSearched && (caseStore.surfaceEvidences.length + caseStore.shallowEvidences.length + caseStore.deepEvidences.length > 0)" class="bg-slate-800 rounded-xl p-4">
               <div class="flex items-center gap-2 mb-4">
                 <FileText class="w-5 h-5 text-purple-400" />
                 <h2 class="font-semibold">已发现证据</h2>
@@ -332,15 +359,15 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div v-else class="bg-slate-800 rounded-xl p-4 text-center">
+            <div v-if="hasSearched && (caseStore.surfaceEvidences.length + caseStore.shallowEvidences.length + caseStore.deepEvidences.length === 0)" class="bg-slate-800 rounded-xl p-4 text-center">
               <AlertCircle class="w-12 h-12 mx-auto mb-2 text-yellow-400 opacity-50" />
-              <p class="text-slate-400">现场勘查中...</p>
-              <p class="text-sm text-slate-500 mt-1">在上方输入关键词搜索线索</p>
+              <p class="text-slate-400">暂未发现相关证据</p>
+              <p class="text-sm text-slate-500 mt-1">尝试其他关键词搜索</p>
             </div>
           </div>
 
           <div class="space-y-4">
-            <div class="bg-slate-800 rounded-xl p-4">
+            <div v-if="hasSearched" class="bg-slate-800 rounded-xl p-4">
               <div class="flex items-center gap-2 mb-3">
                 <User class="w-5 h-5 text-purple-400" />
                 <h3 class="font-semibold">相关人员</h3>
@@ -419,7 +446,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div class="bg-gradient-to-br from-purple-900/50 to-pink-900/50 rounded-xl p-4">
+            <div v-if="hasSearched" class="bg-gradient-to-br from-purple-900/50 to-pink-900/50 rounded-xl p-4">
               <button
                 @click="accuse(caseStore.relatedNPCs.find(n => n.role === 'suspect'))"
                 :disabled="!caseStore.suspectRevealed"
