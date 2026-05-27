@@ -284,7 +284,32 @@ def validate_evidences(case_data):
     suspect_name = case_data.get('suspect', {}).get('name', '')
     location_name = case_data.get('location', {}).get('name', '')
     
+    # 获取所有人物列表
+    victim = case_data.get('victim')
+    suspect = case_data.get('suspect')
+    other_npcs = case_data.get('other_npcs', [])
+    all_people = []
+    if victim:
+        all_people.append(victim)
+    if suspect:
+        all_people.append(suspect)
+    all_people.extend(other_npcs)
+    
     for evidence in case_data['evidences']:
+        # 如果证据没有关联人物，随机分配一个
+        if not evidence.get('person_info') and all_people:
+            # 根据证据等级决定是否关联人物
+            level = evidence.get('level', 1)
+            # Level 1: 30%概率关联人物
+            # Level 2: 70%概率关联人物
+            # Level 3: 100%概率关联人物
+            probability = 0.3 if level == 1 else 0.7 if level == 2 else 1.0
+            
+            if random.random() <= probability:
+                person = random_choice(all_people)
+                evidence['person_info'] = person
+                evidence['related_person_id'] = person['id']
+        
         hint = evidence.get('hint', '')
         name = evidence.get('name', '')
         clues = evidence.get('clues', [])
@@ -340,6 +365,7 @@ def validate_evidences(case_data):
     return case_data
 
 def generate_case(city_data, use_llm=True):
+    print("\n=== 生成案件 ===")
     case_type = random_choice(CASE_TYPES)
     title = random_choice(CASE_TITLES[case_type])
     description = CASE_DESCRIPTIONS[case_type]
@@ -550,15 +576,29 @@ def generate_layered_evidences(location, victim, suspect, other_npcs=None):
     evidences = []
     other_npcs = other_npcs or []
     
-    # 生成现场证据（Level 1）
+    # 所有可能关联的人物
+    all_people = [victim, suspect] + other_npcs
+    print(f"可用人物: {[p['name'] for p in all_people]}")
+    
+    # 生成现场证据（Level 1）- 这些是基础证据，可直接发现
     surface_count = random_int(3, 5)
     shuffled_surface = shuffle_array(SURFACE_EVIDENCE_TEMPLATES)
+    
+    # 存储已生成的现场证据ID，用于建立依赖关系
+    surface_evidence_ids = []
+    
     for i in range(surface_count):
         template = shuffled_surface[i]
         clue = random_choice(template['clues'])
+        evidence_id = generate_id()
         
-        evidences.append({
-            'id': generate_id(),
+        # 50%概率让现场证据关联到人物
+        person = None
+        if random.random() > 0.5 and all_people:
+            person = random_choice(all_people)
+        
+        ev_data = {
+            'id': evidence_id,
             'name': template['name'],
             'type': template['type'],
             'level': EVIDENCE_LEVELS['surface'],
@@ -566,14 +606,20 @@ def generate_layered_evidences(location, victim, suspect, other_npcs=None):
             'hint': template['hint'].replace('{clue}', clue),
             'clues': template['clues'],
             'location_id': location['id'],
-            'related_person_id': None,
+            'related_person_id': person['id'] if person else None,
             'is_key': False,
             'discovered': True,
             'analyzed': False,
             'required_clue': None,
             'reveals_person': False,
-            'person_info': None
-        })
+            'person_info': person,
+            'depends_on': []
+        }
+        
+        evidences.append(ev_data)
+        surface_evidence_ids.append(evidence_id)
+        
+        print(f"生成现场证据: {ev_data['name']} - 关联人物: {person['name'] if person else '无'}")
     
     # 添加涉及NPC的现场证据
     if other_npcs:
@@ -604,9 +650,10 @@ def generate_layered_evidences(location, victim, suspect, other_npcs=None):
         for template in npc_evidence_templates[:random_int(1, 2)]:
             npc = random_choice(other_npcs)
             clues = [c.replace('{npc_name}', npc['name']) for c in template['clues']]
+            evidence_id = generate_id()
             
             evidences.append({
-                'id': generate_id(),
+                'id': evidence_id,
                 'name': template['name'],
                 'type': template['type'],
                 'level': EVIDENCE_LEVELS['surface'],
@@ -621,10 +668,13 @@ def generate_layered_evidences(location, victim, suspect, other_npcs=None):
                 'analyzed': False,
                 'required_clue': None,
                 'reveals_person': True,
-                'person_info': npc
+                'person_info': npc,
+                'depends_on': []
             })
+            
+            surface_evidence_ids.append(evidence_id)
     
-    # 生成线索证据（Level 2）
+    # 生成线索证据（Level 2）- 这些证据依赖于现场证据
     shuffled_shallow = shuffle_array(SHALLOW_EVIDENCE_TEMPLATES)
     for template in shuffled_shallow[:random_int(2, 4)]:
         # 随机选择提到的人物（受害者、嫌疑人或其他NPC）
@@ -635,7 +685,15 @@ def generate_layered_evidences(location, victim, suspect, other_npcs=None):
         blood_types = ['A', 'B', 'AB', 'O']
         clue = random_choice(template['clues'])
         
-        reveals_person = template.get('reveals_person', False) and random.random() > 0.3
+        # 70%的概率让证据关联到人物
+        reveals_person = random.random() > 0.3
+        
+        # 随机选择1-2个现场证据作为依赖
+        dependencies = []
+        if surface_evidence_ids:
+            dependency_count = min(random_int(1, 2), len(surface_evidence_ids))
+            shuffled_surface_ids = shuffle_array(surface_evidence_ids.copy())
+            dependencies = shuffled_surface_ids[:dependency_count]
         
         evidences.append({
             'id': generate_id(),
@@ -649,13 +707,14 @@ def generate_layered_evidences(location, victim, suspect, other_npcs=None):
                                     .replace('{time}', f'{random_int(1, 23)}:{random_int(0, 59):02d}'),
             'clues': template['clues'] + [person_name],
             'location_id': location['id'],
-            'related_person_id': person['id'] if reveals_person else None,
+            'related_person_id': person['id'],
             'is_key': False,
             'discovered': False,
             'analyzed': False,
             'required_clue': template['required_clue'],
             'reveals_person': reveals_person,
-            'person_info': person if reveals_person else None
+            'person_info': person,
+            'depends_on': dependencies
         })
     
     # 添加涉及NPC的线索证据
@@ -688,6 +747,11 @@ def generate_layered_evidences(location, victim, suspect, other_npcs=None):
                       .replace('{victim_name}', victim['name']) 
                      for c in template['clues']]
             
+            # 随机选择1个现场证据作为依赖
+            npc_dependencies = []
+            if surface_evidence_ids:
+                npc_dependencies = [random_choice(surface_evidence_ids)]
+            
             evidences.append({
                 'id': generate_id(),
                 'name': template['name'].replace('{npc_name}', npc['name']),
@@ -705,14 +769,33 @@ def generate_layered_evidences(location, victim, suspect, other_npcs=None):
                 'analyzed': False,
                 'required_clue': npc['name'],
                 'reveals_person': True,
-                'person_info': npc
+                'person_info': npc,
+                'depends_on': npc_dependencies
             })
     
-    # 生成关键证据（Level 3）
+    # 生成关键证据（Level 3）- 这些证据依赖于线索证据
     shuffled_deep = shuffle_array(DEEP_EVIDENCE_TEMPLATES)
+    
+    # 获取所有Level 2证据的ID作为关键证据的潜在依赖
+    shallow_evidence_ids = [ev['id'] for ev in evidences if ev['level'] == EVIDENCE_LEVELS['shallow']]
+    
+    # 所有可能关联的人物
+    all_people = [victim, suspect] + other_npcs
+    
     for template in shuffled_deep[:random_int(1, 2)]:
         causes = ['钝器击打', '利器刺伤', '窒息', '中毒']
         reveals_person = template.get('reveals_person', False)
+        
+        # 随机选择关联的人物（不再固定为嫌疑人）
+        person = random_choice(all_people)
+        person_name = person['name']
+        
+        # 关键证据依赖于2-3个线索证据
+        deep_dependencies = []
+        if shallow_evidence_ids:
+            dependency_count = min(random_int(2, 3), len(shallow_evidence_ids))
+            shuffled_shallow_ids = shuffle_array(shallow_evidence_ids.copy())
+            deep_dependencies = shuffled_shallow_ids[:dependency_count]
         
         evidences.append({
             'id': generate_id(),
@@ -720,19 +803,20 @@ def generate_layered_evidences(location, victim, suspect, other_npcs=None):
             'type': template['type'],
             'level': EVIDENCE_LEVELS['deep'],
             'description': template['description'],
-            'hint': template['hint'].replace('{person}', suspect['name'])\
+            'hint': template['hint'].replace('{person}', person_name)\
                                     .replace('{cause}', random_choice(causes))\
                                     .replace('{time}', f'{random_int(1, 23)}:{random_int(0, 59):02d}')\
-                                    .replace('{amount}', f'{random_int(10, 100)}万'),
-            'clues': template['clues'],
+                                    .replace('{amount}', f'{random_int(100, 500)}万'),
+            'clues': template['clues'] + [person_name],
             'location_id': location['id'],
-            'related_person_id': suspect['id'] if reveals_person else None,
+            'related_person_id': person['id'],
             'is_key': template.get('is_key', False),
             'discovered': False,
             'analyzed': False,
             'required_clue': template['required_clues'],
             'reveals_person': reveals_person,
-            'person_info': suspect if reveals_person else None
+            'person_info': person,
+            'depends_on': deep_dependencies
         })
     
     return evidences
@@ -744,24 +828,42 @@ def search_by_clue(case_data, keyword):
     
     newly_discovered = []
     
+    # 获取已发现的证据ID列表（用于依赖检查）
+    discovered_evidence_ids = set()
+    for ev in case_data['evidences']:
+        if ev.get('discovered', False):
+            discovered_evidence_ids.add(ev['id'])
+    
     # 获取案件中涉及的关键名称（人名、地名等）
     victim_name = case_data.get('victim', {}).get('name', '')
     suspect_name = case_data.get('suspect', {}).get('name', '')
     location_name = case_data.get('location', {}).get('name', '')
     
+    # 标记是否搜索的是人名
+    is_searching_person = False
+    
     # 首先检查是否搜索的是人名，如果是则直接揭示该人物
     # 搜索嫌疑人
     if suspect_name and (normalized_keyword in suspect_name or suspect_name in normalized_keyword):
+        is_searching_person = True
         if not case_data['suspect'].get('revealed', False):
             case_data['suspect']['revealed'] = True
+    
+    # 搜索受害者
+    if victim_name and (normalized_keyword in victim_name or victim_name in normalized_keyword):
+        is_searching_person = True
     
     # 搜索其他NPC
     for npc in case_data.get('other_npcs', []):
         npc_name = npc.get('name', '')
         if npc_name and (normalized_keyword in npc_name or npc_name in normalized_keyword):
+            is_searching_person = True
             if not npc.get('revealed', False):
                 npc['revealed'] = True
-                print(f"Search '{keyword}' revealed NPC: {npc_name}")
+    
+    # 如果搜索的是人名，只揭示人物，不搜索证据
+    if is_searching_person:
+        return []
     
     for evidence in case_data['evidences']:
         if evidence['discovered']:
@@ -773,6 +875,7 @@ def search_by_clue(case_data, keyword):
         evidence_name = evidence.get('name', '')
         evidence_description = evidence.get('description', '')
         evidence_clues = evidence.get('clues', [])
+        depends_on = evidence.get('depends_on', [])
         
         matched = False
         
@@ -830,6 +933,16 @@ def search_by_clue(case_data, keyword):
                 if npc_name and (normalized_keyword in npc_name or npc_name in normalized_keyword):
                     matched = True
                     break
+        
+        # 10. 检查依赖条件是否满足
+        if matched and depends_on:
+            all_dependencies_met = True
+            for dep_id in depends_on:
+                if dep_id not in discovered_evidence_ids:
+                    all_dependencies_met = False
+                    break
+            if not all_dependencies_met:
+                matched = False
         
         if matched:
             evidence['discovered'] = True

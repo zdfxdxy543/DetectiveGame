@@ -6,6 +6,7 @@ import uvicorn
 from dotenv import load_dotenv
 import os
 import copy
+import random
 
 load_dotenv()
 
@@ -235,8 +236,15 @@ def _generate_fallback_evidences(case_info):
         {"name": f"{suspect_name}的不在场证明", "type": "关键证据", "description": f"证明{suspect_name}在案发时间不在{location_name}", "clues": ["不在场证明", suspect_name]},
     ]
 
+    # 所有可能关联的人物
+    all_people = [victim_data, suspect_data] + npc_list
+    
     for i, template in enumerate(surface_templates):
+        # 随机选择关联人物（现场证据可能不关联任何人）
+        person = random.choice(all_people) if random.random() > 0.5 else None
+        
         evidences.append({
+            "id": str(uuid.uuid4()),
             "name": template["name"],
             "type": template["type"],
             "level": 1,
@@ -244,11 +252,19 @@ def _generate_fallback_evidences(case_info):
             "hint": template["description"],
             "clues": template["clues"],
             "required_clue": "",
-            "is_key": False
+            "is_key": False,
+            "discovered": True,
+            "related_person_id": person["id"] if person else None,
+            "person_info": person,
+            "depends_on": []
         })
 
     for template in shallow_templates:
+        # 随机选择关联人物
+        person = random.choice(all_people)
+        
         evidences.append({
+            "id": str(uuid.uuid4()),
             "name": template["name"],
             "type": template["type"],
             "level": 2,
@@ -256,11 +272,19 @@ def _generate_fallback_evidences(case_info):
             "hint": template["description"],
             "clues": template["clues"],
             "required_clue": template["clues"][0],
-            "is_key": False
+            "is_key": False,
+            "discovered": False,
+            "related_person_id": person["id"],
+            "person_info": person,
+            "depends_on": []
         })
 
     for template in deep_templates:
+        # 随机选择关联人物（不再固定为嫌疑人）
+        person = random.choice(all_people)
+        
         evidences.append({
+            "id": str(uuid.uuid4()),
             "name": template["name"],
             "type": template["type"],
             "level": 3,
@@ -268,7 +292,11 @@ def _generate_fallback_evidences(case_info):
             "hint": template["description"],
             "clues": template["clues"],
             "required_clue": "",
-            "is_key": True
+            "is_key": True,
+            "discovered": False,
+            "related_person_id": person["id"],
+            "person_info": person,
+            "depends_on": []
         })
 
     print(f"本地回退生成了 {len(evidences)} 个证物:")
@@ -344,6 +372,43 @@ def create_case_with_llm(city_id: str, db: Session = Depends(get_db)):
     print("步骤4: 组装最终案件数据")
     print("="*60)
 
+    # 所有可能关联的人物
+    all_people = [victim, suspect] + other_npcs
+    
+    # 为证据添加人物关联
+    evidences_with_person = []
+    for e in validated_evidences:
+        level = e.get("level", 1)
+        person_info = None
+        related_person_id = None
+        
+        # 根据证据等级决定是否关联人物
+        probability = 0.3 if level == 1 else 0.7 if level == 2 else 1.0
+        
+        if all_people and random.random() <= probability:
+            person = random.choice(all_people)
+            person_info = person
+            related_person_id = person["id"]
+        
+        evidences_with_person.append({
+            "id": generate_id(),
+            "name": e.get("name", ""),
+            "type": e.get("type", "现场证据"),
+            "level": level,
+            "description": e.get("description", ""),
+            "hint": e.get("hint", ""),
+            "clues": e.get("clues", []),
+            "location_id": location.get("id", generate_id()),
+            "related_person_id": related_person_id,
+            "is_key": e.get("is_key", False),
+            "discovered": level == 1,
+            "analyzed": False,
+            "required_clue": e.get("required_clue"),
+            "reveals_person": False,
+            "person_info": person_info,
+            "depends_on": []
+        })
+    
     case_data = {
         "id": generate_id(),
         "type": "llm_evidence",
@@ -356,26 +421,7 @@ def create_case_with_llm(city_id: str, db: Session = Depends(get_db)):
         "victim": victim,
         "suspect": suspect,
         "other_npcs": local_case.get("other_npcs", []),
-        "evidences": [
-            {
-                "id": generate_id(),
-                "name": e.get("name", ""),
-                "type": e.get("type", "现场证据"),
-                "level": e.get("level", 1),
-                "description": e.get("description", ""),
-                "hint": e.get("hint", ""),
-                "clues": e.get("clues", []),
-                "location_id": location.get("id", generate_id()),
-                "related_person_id": None,
-                "is_key": e.get("is_key", False),
-                "discovered": e.get("level", 1) == 1,
-                "analyzed": False,
-                "required_clue": e.get("required_clue"),
-                "reveals_person": False,
-                "person_info": None
-            }
-            for e in validated_evidences
-        ],
+        "evidences": evidences_with_person,
         "created_at": datetime.now().isoformat()
     }
 
