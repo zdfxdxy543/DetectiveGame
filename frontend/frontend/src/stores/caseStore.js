@@ -95,7 +95,10 @@ export const useCaseStore = defineStore('case', () => {
         evidences: result.evidences
       }
 
-      activeCase.value.data = result.updated_case
+      activeCase.value = {
+        ...activeCase.value,
+        data: result.updated_case
+      }
       console.log('更新后的案件数据:', activeCase.value.data)
       console.log('已发现证据数量:', activeCase.value.data.evidences.filter(e => e.discovered).length)
       

@@ -754,7 +754,6 @@ def search_by_clue(case_data, keyword):
     if suspect_name and (normalized_keyword in suspect_name or suspect_name in normalized_keyword):
         if not case_data['suspect'].get('revealed', False):
             case_data['suspect']['revealed'] = True
-            print(f"🔍 搜索 '{keyword}' 揭示了嫌疑人: {suspect_name}")
     
     # 搜索其他NPC
     for npc in case_data.get('other_npcs', []):
@@ -762,7 +761,7 @@ def search_by_clue(case_data, keyword):
         if npc_name and (normalized_keyword in npc_name or npc_name in normalized_keyword):
             if not npc.get('revealed', False):
                 npc['revealed'] = True
-                print(f"🔍 搜索 '{keyword}' 揭示了NPC: {npc_name}")
+                print(f"Search '{keyword}' revealed NPC: {npc_name}")
     
     for evidence in case_data['evidences']:
         if evidence['discovered']:

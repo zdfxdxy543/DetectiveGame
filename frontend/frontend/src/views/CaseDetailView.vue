@@ -16,6 +16,7 @@ const caseStore = useCaseStore()
 
 const clueInput = ref('')
 const selectedEvidence = ref(null)
+const selectedNPC = ref(null)
 const showAccuseModal = ref(false)
 const accusedSuspect = ref(null)
 const accusationResult = ref(null)
@@ -40,6 +41,10 @@ const searchClue = async () => {
 
 const viewEvidence = (evidence) => {
   selectedEvidence.value = evidence
+}
+
+const viewNPC = (npc) => {
+  selectedNPC.value = npc
 }
 
 const accuse = (suspect) => {
@@ -87,7 +92,15 @@ const getNPCRoleLabel = (role) => {
   const roles = {
     victim: '受害者',
     suspect: '嫌疑人',
-    witness: '证人'
+    witness: '证人',
+    neighbor: '邻居',
+    colleague: '同事',
+    friend: '朋友',
+    family_member: '家人',
+    shopkeeper: '店主',
+    security_guard: '保安',
+    delivery_person: '快递员',
+    cleaner: '保洁'
   }
   return roles[role] || role
 }
@@ -344,7 +357,8 @@ onMounted(async () => {
                 <div
                   v-for="npc in caseStore.relatedNPCs"
                   :key="npc.id"
-                  class="bg-slate-700/50 rounded-lg p-3"
+                  @click="viewNPC(npc)"
+                  class="bg-slate-700/50 rounded-lg p-3 cursor-pointer hover:bg-slate-700 transition-colors"
                 >
                   <div class="flex items-center justify-between">
                     <div>
@@ -356,13 +370,16 @@ onMounted(async () => {
                       </div>
                       <div class="text-sm text-slate-400">{{ npc.occupation }}</div>
                     </div>
-                    <button
-                      v-if="npc.role === 'suspect'"
-                      @click="accuse(npc)"
-                      class="bg-red-600 hover:bg-red-700 px-3 py-1 rounded text-sm transition-colors"
-                    >
-                      指控
-                    </button>
+                    <div class="flex items-center gap-2">
+                      <button
+                        v-if="npc.role === 'suspect'"
+                        @click.stop="accuse(npc)"
+                        class="bg-red-600 hover:bg-red-700 px-3 py-1 rounded text-sm transition-colors"
+                      >
+                        指控
+                      </button>
+                      <ChevronRight class="w-4 h-4 text-slate-400" />
+                    </div>
                   </div>
                   <div v-if="npc.relation" class="mt-2 text-xs text-slate-500">
                     与受害者关系: {{ npc.relation }}
@@ -461,6 +478,83 @@ onMounted(async () => {
                 </span>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="selectedNPC" class="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50" @click.self="selectedNPC = null">
+        <div class="bg-slate-800 rounded-xl p-6 max-w-lg w-full">
+          <div class="flex items-center justify-between mb-4">
+            <div class="flex items-center gap-2">
+              <User class="w-6 h-6 text-purple-400" />
+              <h3 class="text-lg font-semibold">{{ selectedNPC.name }}</h3>
+              <span :class="[
+                'text-xs px-2 py-0.5 rounded',
+                selectedNPC.role === 'victim' ? 'bg-red-500' :
+                selectedNPC.role === 'suspect' ? 'bg-yellow-500 text-black' : 'bg-blue-500'
+              ]">
+                {{ getNPCRoleLabel(selectedNPC.role) }}
+              </span>
+            </div>
+            <button @click="selectedNPC = null" class="text-slate-400 hover:text-white">
+              <X class="w-5 h-5" />
+            </button>
+          </div>
+          
+          <div class="space-y-4">
+            <div>
+              <div class="text-sm text-slate-400 mb-1">职业</div>
+              <p>{{ selectedNPC.occupation || '未知' }}</p>
+            </div>
+            
+            <div v-if="selectedNPC.relation">
+              <div class="text-sm text-slate-400 mb-1">与受害者关系</div>
+              <p class="text-purple-300">{{ selectedNPC.relation }}</p>
+            </div>
+
+            <div v-if="selectedNPC.background">
+              <div class="text-sm text-slate-400 mb-1">背景信息</div>
+              <p>{{ selectedNPC.background }}</p>
+            </div>
+
+            <div v-if="selectedNPC.statements && selectedNPC.statements.length > 0">
+              <div class="text-sm text-slate-400 mb-1">证词/陈述</div>
+              <div class="space-y-2">
+                <div
+                  v-for="(statement, index) in selectedNPC.statements"
+                  :key="index"
+                  class="bg-slate-700/50 rounded-lg p-3 border-l-2 border-purple-500"
+                >
+                  <p class="text-sm">{{ statement }}</p>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="selectedNPC.role === 'victim'">
+              <div class="text-sm text-slate-400 mb-1">案件关联</div>
+              <p class="text-sm text-slate-300">此人为案件受害者，调查其社会关系和近期活动可能有助于发现线索。</p>
+            </div>
+
+            <div v-if="selectedNPC.role === 'suspect'">
+              <div class="text-sm text-slate-400 mb-1">调查建议</div>
+              <p class="text-sm text-yellow-300">此人为重要嫌疑人，建议收集更多证据来证实或排除其嫌疑。</p>
+            </div>
+          </div>
+
+          <div class="mt-4 pt-4 border-t border-slate-700">
+            <button
+              v-if="selectedNPC.role !== 'victim'"
+              @click="accuse(selectedNPC); selectedNPC = null"
+              :disabled="selectedNPC.role !== 'suspect'"
+              :class="[
+                'w-full px-4 py-2 rounded-lg font-semibold transition-colors',
+                selectedNPC.role === 'suspect'
+                  ? 'bg-red-600 hover:bg-red-700'
+                  : 'bg-slate-600 text-slate-400 cursor-not-allowed'
+              ]"
+            >
+              {{ selectedNPC.role === 'suspect' ? '指控此人' : '非嫌疑人' }}
+            </button>
           </div>
         </div>
       </div>

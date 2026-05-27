@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import uvicorn
 from dotenv import load_dotenv
 import os
+import copy
 
 load_dotenv()
 
@@ -158,17 +159,26 @@ def search_clue(case_id: str, keyword: dict, db: Session = Depends(get_db)):
     if db_case is None:
         raise HTTPException(status_code=404, detail="Case not found")
     
-    case_data = db_case.data
-    results = search_by_clue(case_data, keyword.get("keyword", ""))
+    case_data = copy.deepcopy(db_case.data)
+    search_keyword = keyword.get("keyword", "").strip()
     
-    db_case.data = case_data
+    # 直接在API中处理嫌疑人揭示逻辑
+    suspect_name = case_data['suspect'].get('name', '')
+    if suspect_name and (search_keyword in suspect_name or suspect_name in search_keyword):
+        case_data['suspect']['revealed'] = True
+    
+    results = search_by_clue(case_data, search_keyword)
+    
+    # 使用深度复制确保SQLAlchemy检测到所有嵌套变化
+    db_case.data = copy.deepcopy(case_data)
     db.commit()
+    db.refresh(db_case)
     
     return {
-        "keyword": keyword.get("keyword", ""),
+        "keyword": search_keyword,
         "found": len(results) > 0,
         "evidences": results,
-        "updated_case": case_data
+        "updated_case": db_case.data
     }
 
 @app.post("/api/cases/{case_id}/accuse/", response_model=dict)
@@ -519,8 +529,8 @@ if __name__ == "__main__":
     port = int(os.getenv("PORT", 8000))
     debug = os.getenv("DEBUG", "true").lower() == "true"
     
-    print(f"🚀 Starting {os.getenv('GAME_NAME', 'Detective Game')} API")
-    print(f"📡 Host: {host}:{port}")
-    print(f"🔧 Debug Mode: {'Enabled' if debug else 'Disabled'}")
+    print(f"Starting {os.getenv('GAME_NAME', 'Detective Game')} API")
+    print(f"Host: {host}:{port}")
+    print(f"Debug Mode: {'Enabled' if debug else 'Disabled'}")
     
     uvicorn.run("main:app", host=host, port=port, reload=debug)

@@ -77,13 +77,13 @@ def generate_evidences_with_llm(case_info):
         return None
 
 def validate_evidence_searchability(case_info, evidences):
-    """校验证物是否可以被搜索到"""
+    """严格校验证物是否可以被搜索到，确保描述中提到的所有内容都能被搜索到"""
     victim_name = case_info.get('victim', {}).get('name', '')
     suspect_name = case_info.get('suspect', {}).get('name', '')
     location_name = case_info.get('location', {}).get('name', '') if isinstance(case_info.get('location', {}), dict) else case_info.get('location', '')
 
     print(f"\n{'='*60}")
-    print("开始校验证物搜索性...")
+    print("开始严格校验证物搜索性...")
     print(f"受害者: {victim_name}")
     print(f"嫌疑人: {suspect_name}")
     print(f"地点: {location_name}")
@@ -92,33 +92,86 @@ def validate_evidence_searchability(case_info, evidences):
     fixed_count = 0
     warnings = []
 
+    # 定义专业术语和常见物品词库
+    common_evidence_words = [
+        '指纹', '血迹', 'DNA', '毛发', '纤维', '脚印', '鞋印', '手印',
+        '匕首', '刀具', '毒药', '药品', '酒瓶', '杯子', '烟灰', '烟头',
+        '手机', '电话', '通话记录', '短信', '邮件', '日记', '笔记', '信件',
+        '钥匙', '锁', '门', '窗', '玻璃', '碎片', '绳索', '胶带',
+        '监控', '摄像头', '录像', '照片', '视频', '录音',
+        '钱包', '现金', '银行卡', '转账', '支票', '发票',
+        '衣服', '外套', '帽子', '手套', '鞋', '包', '手提包',
+        '时间', '日期', '天气', '温度', '痕迹', '现场',
+        '报告', '鉴定', '法医', '验尸', '化验', '分析',
+        '证词', '口供', '陈述', '证言', '证人',
+        '动机', '凶器', '手法', '计划', '预谋'
+    ]
+
     for evidence in evidences:
         name = evidence.get('name', '')
         hint = evidence.get('hint', '')
         description = evidence.get('description', '')
-        clues = evidence.get('clues', [])
+        clues = list(set(evidence.get('clues', [])))  # 去重
 
         all_text = f"{name} {hint} {description}"
         all_text_lower = all_text.lower()
 
+        # 提取所有可能的搜索关键词
+        extracted_keywords = set()
+
+        # 1. 添加案件关键人物和地点
+        if victim_name and (victim_name in all_text or victim_name.lower() in all_text_lower):
+            extracted_keywords.add(victim_name)
+        if suspect_name and (suspect_name in all_text or suspect_name.lower() in all_text_lower):
+            extracted_keywords.add(suspect_name)
+        if location_name and (location_name in all_text or location_name.lower() in all_text_lower):
+            extracted_keywords.add(location_name)
+
+        # 2. 从文本中提取中文名词（2个及以上汉字）
+        chinese_words = re.findall(r'[\u4e00-\u9fa5]{2,}', all_text)
+        for word in chinese_words:
+            # 过滤掉无意义的常用词
+            if len(word) >= 2:
+                extracted_keywords.add(word)
+
+        # 3. 检查专业术语和常见物品
+        for word in common_evidence_words:
+            if word in all_text or word.lower() in all_text_lower:
+                extracted_keywords.add(word)
+
+        # 4. 检查是否有英文关键词
+        english_words = re.findall(r'[a-zA-Z]{3,}', all_text)
+        for word in english_words:
+            extracted_keywords.add(word)
+
+        # 5. 检查是否有数字相关的线索（如编号、日期等）
+        numbers = re.findall(r'\d{4,}', all_text)  # 4位以上数字可能是日期或编号
+        extracted_keywords.update(numbers)
+
+        # 检查每个提取的关键词是否能被搜索到
+        clues_lower = [c.lower() for c in clues]
         missing_keywords = []
 
-        key_persons = [kw for kw in [victim_name, suspect_name] if kw and (kw.lower() in all_text_lower or kw in all_text)]
-        key_locations = [kw for kw in [location_name] if kw and (kw.lower() in all_text_lower or kw in all_text)]
-
-        for keyword in key_persons + key_locations:
+        for keyword in extracted_keywords:
+            keyword_lower = keyword.lower()
+            
+            # 检查关键词是否能通过clues搜索到（双向匹配）
             can_find = False
-
-            if keyword.lower() in all_text_lower:
+            
+            # 方式1: 关键词在clues中
+            if keyword_lower in clues_lower:
                 can_find = True
-            elif any(keyword.lower() in clue.lower() or clue.lower() in keyword.lower() for clue in clues):
+            # 方式2: clues中有包含关键词的项
+            elif any(keyword_lower in clue for clue in clues_lower):
                 can_find = True
-            elif keyword in name or keyword in hint:
+            # 方式3: 关键词包含某个clue（模糊匹配）
+            elif any(clue in keyword_lower for clue in clues_lower):
                 can_find = True
-
+            
             if not can_find:
                 missing_keywords.append(keyword)
 
+        # 补充缺失的关键词到clues中
         for keyword in missing_keywords:
             if keyword not in clues:
                 clues.append(keyword)
@@ -127,16 +180,21 @@ def validate_evidence_searchability(case_info, evidences):
 
         evidence['clues'] = clues
 
+        # 打印校验信息
         print(f"证物: {name}")
-        print(f"  - hint: {hint[:50]}...")
-        print(f"  - clues: {clues}")
+        print(f"  - 类型: {evidence.get('type', '')}")
+        print(f"  - 描述: {description[:60]}..." if len(description) > 60 else f"  - 描述: {description}")
+        print(f"  - 提示: {hint[:60]}..." if len(hint) > 60 else f"  - 提示: {hint}")
+        print(f"  - 原有线索词: {len(clues) - len(missing_keywords)} 个")
+        print(f"  - 当前线索词: {clues}")
         if missing_keywords:
-            print(f"  - ⚠️ 补充: {missing_keywords}")
+            print(f"  - ⚠️ 补充关键词: {missing_keywords}")
         print()
 
     print(f"{'='*60}")
-    print(f"校验完成！共修复 {fixed_count} 个证物的关键词")
+    print(f"校验完成！共修复 {fixed_count} 个关键词")
     if warnings:
+        print("修复详情:")
         for w in warnings:
             print(f"  ⚠️ {w}")
     print(f"{'='*60}\n")
