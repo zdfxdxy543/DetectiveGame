@@ -116,6 +116,77 @@ export const useCaseStore = defineStore('case', () => {
     return data.suspects || []
   })
 
+  const revealedPersons = computed(() => {
+    const data = activeCase.value?.data
+    if (!data) return []
+    
+    const persons = []
+    
+    if (data.victim?.name) {
+      persons.push(data.victim.name)
+    }
+    
+    if (data.murderer?.revealed && data.murderer?.name) {
+      persons.push(data.murderer.name)
+    }
+    
+    if (data.suspect?.revealed && data.suspect?.name) {
+      persons.push(data.suspect.name)
+    }
+    
+    if (data.suspects && Array.isArray(data.suspects)) {
+      data.suspects.forEach(s => {
+        if (s.revealed && s.name) {
+          persons.push(s.name)
+        }
+      })
+    }
+    
+    if (data.person_info?.suspects_info) {
+      data.person_info.suspects_info.forEach(s => {
+        if (s.revealed === true && s.name) {
+          persons.push(s.name)
+        }
+      })
+    }
+    
+    return persons
+  })
+
+  const maskPersonName = (text, isReport = false) => {
+    if (!text) return text
+    
+    if (isReport) {
+      return text
+    }
+    
+    const revealed = revealedPersons.value
+    
+    let result = text
+    const allPersons = []
+    
+    const data = activeCase.value?.data
+    if (data) {
+      if (data.victim?.name) allPersons.push(data.victim.name)
+      if (data.murderer?.name) allPersons.push(data.murderer.name)
+      if (data.suspect?.name) allPersons.push(data.suspect.name)
+      if (data.suspects && Array.isArray(data.suspects)) {
+        data.suspects.forEach(s => s.name && allPersons.push(s.name))
+      }
+      if (data.person_info?.suspects_info) {
+        data.person_info.suspects_info.forEach(s => s.name && allPersons.push(s.name))
+      }
+    }
+    
+    allPersons.forEach(name => {
+      if (!revealed.includes(name)) {
+        result = result.replace(new RegExp(name, 'g'), '<未知>')
+      }
+    })
+    
+    return result
+  }
+
   const storySummary = computed(() => {
     const data = activeCase.value?.data
     if (!data) return ''
@@ -260,6 +331,8 @@ export const useCaseStore = defineStore('case', () => {
     suspects,
     storySummary,
     evidences,
+    revealedPersons,
+    maskPersonName,
     loadCase,
     createCase,
     searchClue,

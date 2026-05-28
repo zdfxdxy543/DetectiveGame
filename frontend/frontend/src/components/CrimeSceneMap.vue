@@ -416,7 +416,7 @@ const getTooltipPosition = (obj) => {
               class="bg-slate-700/50 rounded-lg p-3"
             >
               <div class="font-medium text-sm">{{ evidence.name }}</div>
-              <div class="text-xs text-slate-400 mt-1">{{ evidence.hint }}</div>
+              <div class="text-xs text-slate-400 mt-1">{{ caseStore.maskPersonName(evidence.hint) }}</div>
             </div>
           </div>
         </div>

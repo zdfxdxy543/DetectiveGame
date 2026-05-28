@@ -302,7 +302,7 @@ onMounted(async () => {
                       </div>
                       <ChevronRight class="w-4 h-4 text-slate-400" />
                     </div>
-                    <p class="text-sm text-slate-400 mt-1">{{ evidence.hint }}</p>
+                    <p class="text-sm text-slate-400 mt-1">{{ caseStore.maskPersonName(evidence.hint) }}</p>
                   </div>
                 </div>
               </div>
@@ -327,7 +327,7 @@ onMounted(async () => {
                       </div>
                       <ChevronRight class="w-4 h-4 text-slate-400" />
                     </div>
-                    <p class="text-sm text-slate-400 mt-1">{{ evidence.hint }}</p>
+                    <p class="text-sm text-slate-400 mt-1">{{ caseStore.maskPersonName(evidence.hint) }}</p>
                   </div>
                 </div>
               </div>
@@ -353,7 +353,7 @@ onMounted(async () => {
                       </div>
                       <ChevronRight class="w-4 h-4 text-slate-400" />
                     </div>
-                    <p class="text-sm text-slate-300 mt-1">{{ evidence.hint }}</p>
+                    <p class="text-sm text-slate-300 mt-1">{{ caseStore.maskPersonName(evidence.hint) }}</p>
                   </div>
                 </div>
               </div>
@@ -484,12 +484,12 @@ onMounted(async () => {
           <div class="space-y-4">
             <div>
               <div class="text-sm text-slate-400 mb-1">描述</div>
-              <p>{{ selectedEvidence.description }}</p>
+              <p>{{ selectedEvidence.type === 'report' ? selectedEvidence.description : caseStore.maskPersonName(selectedEvidence.description) }}</p>
             </div>
             
             <div>
               <div class="text-sm text-slate-400 mb-1">发现内容</div>
-              <p class="text-purple-300">{{ selectedEvidence.hint }}</p>
+              <p class="text-purple-300">{{ caseStore.maskPersonName(selectedEvidence.hint) }}</p>
             </div>
 
             <div v-if="selectedEvidence.clues && selectedEvidence.clues.length > 0">
